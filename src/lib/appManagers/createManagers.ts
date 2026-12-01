@@ -64,6 +64,7 @@ import AppPromoManager from '@appManagers/appPromoManager';
 import AppAccountManager from '@appManagers/appAccountManager';
 import {AiTonesManager} from '@lib/appManagers/aiTonesManager';
 import AppWalletManager from '@appManagers/appWalletManager';
+import {watchScamContacts} from '@lib/scamGram/firstContact';
 
 export default function createManagers(
   appStoragesManager: AppStoragesManager,
@@ -186,6 +187,7 @@ export default function createManagers(
     }
   }
 
+  watchScamContacts(managers);
   if(userId) {
     managers.apiManager.setUserAuth(userId);
   }

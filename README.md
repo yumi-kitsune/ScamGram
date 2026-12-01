@@ -1,5 +1,8 @@
-## Telegram Web K
-Based on Webogram, patched and improved. Available for everyone here: https://web.telegram.org/k/
+## ScamGram
+
+ScamGram is a local fork of Telegram Web K with scam warnings from @ScamTracking. It looks up Telegram user IDs in a public copy of @ScamTracking's index hosted by Countersign. A listed sender gets a red message background and a SCAM badge that opens their topic in @scamtrackinglist. When all selected messages come from one listed sender, their topic appears first in the forward picker. You choose whether to send the messages there.
+
+Under **Settings → Privacy and Security**, you can enable automatic blocking and spam reporting for a listed user's first direct contact. Reports go to Telegram and the chat history stays available. The Countersign request downloads the whole index and sends no contact IDs or messages.
 
 
 ### Developing
@@ -12,12 +15,23 @@ This will install all the needed dependencies.
 
 #### Running web-server
 Just run `pnpm start` to start the web server and the livereload task.
-Open http://localhost:8080/ in your browser.
+Open http://localhost:8080/ in your browser for live reload. To develop with the live @ScamTracking feed, use the local static preview below.
 
 
-#### Running in production
+#### Building for a static host
 
-Run `node build` to build the minimized production version of the app. Copy `public` folder contents to your web server.
+```bash
+pnpm run build:static
+python -m http.server 8000 --bind 127.0.0.1 --directory tmp/static-site
+```
+
+Open http://127.0.0.1:8000/tweb/ to preview the production build at a project subpath. The build packages the current bundle and the public assets it needs in `tmp/static-site/tweb/`. To deploy, serve the contents of that directory over HTTPS.
+
+ScamGram fetches @ScamTracking's index directly from Countersign on startup and once an hour while open. A suspended tab checks for an overdue update when you return to it. Countersign allows browser requests from `http://127.0.0.1:8000` and `https://yumi-kitsune.github.io`. If a refresh fails, the open client keeps displaying warnings from its last successful check. Automatic blocking and reporting require a check within the past hour. [@ScamTracking feed on Countersign](https://countersign.chat/api/scammer_ids_v2.json)
+
+#### GitHub Pages
+
+When you're ready to publish, select **GitHub Actions** as the Pages source. After `pnpm test --run` and `pnpm run typecheck` pass, run `pnpm run build:static` and upload `tmp/static-site/tweb/` as the Pages artifact. Pages mounts the artifact at `/<repository>/` for a project site. Set your own `VITE_API_ID` and `VITE_API_HASH` during the release build.
 
 ### Running in docker
 

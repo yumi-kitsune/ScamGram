@@ -8,6 +8,7 @@ import safeAssign from '@helpers/object/safeAssign';
 import wrapEmojiText from '@lib/richTextProcessor/wrapEmojiText';
 import getPeerTitle from '@components/wrappers/getPeerTitle';
 import generateTitleIcons from '@components/generateTitleIcons';
+import {watchScamTitle} from '@components/scamGram/warnings';
 import {wrapTopicIcon} from '@components/wrappers/messageActionTextNewUnsafe';
 import lottieLoader from '@lib/lottie/lottieLoader';
 import type {AsAllChatsType} from '@components/dialogElement';
@@ -228,6 +229,7 @@ export default class PeerTitle {
         managers.dialogsStorage.getForumTopic(peerId, threadId).then((topic) => wrapTopicIcon({...(this.options.wrapOptions ?? {}), topic})) :
         undefined;
 
+      if(this.options.withIcons && peerId > 0 && !threadId) watchScamTitle(this, peerId);
       const [title, icons, topicIcon] = await Promise.all([
         getPeerTitle({
           ...this.options as Required<PeerTitleOptions>,

@@ -386,6 +386,7 @@ const generated: GeneratedSettingsSearchData = {
     {id: 'AppPrivacyAndSecurityTab:PrivacyPhoneTitle', sectionId: 'AppPrivacyAndSecurityTab', kind: 'row', titleLangKey: 'PrivacyPhoneTitle'},
     {id: 'AppPrivacyAndSecurityTab:PrivacyProfilePhotoTitle', sectionId: 'AppPrivacyAndSecurityTab', kind: 'row', titleLangKey: 'PrivacyProfilePhotoTitle'},
     {id: 'AppPrivacyAndSecurityTab:PrivacyTitle', sectionId: 'AppPrivacyAndSecurityTab', kind: 'subsection', titleLangKey: 'PrivacyTitle'},
+    {id: 'AppPrivacyAndSecurityTab:ScamGram.AutoReport', sectionId: 'AppPrivacyAndSecurityTab', kind: 'toggle', titleLangKey: 'ScamGram.AutoReport'},
     {id: 'AppPrivacyAndSecurityTab:SuggestContacts', sectionId: 'AppPrivacyAndSecurityTab', kind: 'toggle', titleLangKey: 'SuggestContacts'},
     {id: 'AppPrivacyAndSecurityTab:TwoStepVerification', sectionId: 'AppPrivacyAndSecurityTab', kind: 'row', titleLangKey: 'TwoStepVerification'},
     {id: 'AppPrivacyAndSecurityTab:WhoCanAddMe', sectionId: 'AppPrivacyAndSecurityTab', kind: 'row', titleLangKey: 'WhoCanAddMe'},

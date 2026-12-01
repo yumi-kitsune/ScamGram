@@ -1,0 +1,20 @@
+.bubble.scamgram-warning {
+  // Resolve the mix on the bubble, where the current chat sets its themed base colour.
+  --scamgram-background: color-mix(in srgb, var(--message-background-color) 80%, var(--danger-color));
+
+  .bubble-content,
+  .bubble-tail {
+    --message-background-color: var(--scamgram-background);
+  }
+
+  // A sticker normally has a transparent background; give it the same warning as a text message.
+  &.just-media .bubble-content {
+    background-color: var(--scamgram-background) !important;
+  }
+}
+
+a.badge-fake[data-dialog-list-action] {
+  color: var(--danger-color);
+  pointer-events: auto;
+  text-decoration: none;
+}

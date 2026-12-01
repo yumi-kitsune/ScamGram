@@ -1,5 +1,6 @@
 import type {ChatRights} from '@appManagers/appChatsManager';
-import flatten from '@helpers/array/flatten';
+import type {MyMessage} from '@appManagers/appMessagesManager';
+import {getScamForwardSuggestion} from '@lib/scamGram/forwardSuggestion';
 import rootScope from '@lib/rootScope';
 import {toastNew} from '@components/toast';
 import showPickUserPopup from '@components/popups/pickUser';
@@ -28,15 +29,7 @@ import {bindManagersToSession} from '@lib/accounts/bindManagersToAccount';
 import {copyStoryLink} from '@components/stories/share';
 import toHHMMSS from '@helpers/string/toHHMMSS';
 
-async function resolveChatRightsActions(peerIdMids: {[fromPeerId: PeerId]: number[]}): Promise<ChatRights[]> {
-  const messagesPromises = Object.keys(peerIdMids).map((peerId) => {
-    const mids = peerIdMids[peerId as any as number];
-    return mids.map((mid) => {
-      return rootScope.managers.appMessagesManager.getMessageByPeer(peerId.toPeerId(), mid);
-    });
-  });
-
-  const messages = await Promise.all(flatten(messagesPromises));
+function getChatRightsActions(messages: MyMessage[]): ChatRights[] {
   const actions: Set<ChatRights> = new Set();
   messages.forEach((message) => {
     if(!message) {
@@ -116,7 +109,11 @@ export default async function showForwardPopup(
   videoTimestamp?: number
 ) {
   const managers = bindManagersToSession(rootScope.managers);
-  const chatRightsActions: ChatRights[] = story ? ['send_media'] : peerIdMids ? await resolveChatRightsActions(peerIdMids) : [];
+  const myId = rootScope.myId;
+  const messages = !peerIdMids || story ? [] : await Promise.all(Object.entries(peerIdMids).flatMap(([peerId, mids]) => {
+    return mids.map((mid) => managers.appMessagesManager.getMessageByPeer(peerId.toPeerId(), mid));
+  }));
+  const chatRightsActions: ChatRights[] = story ? ['send_media'] : getChatRightsActions(messages);
   if(!chatRightsActions.length) {
     chatRightsActions.push('send_plain');
   }
@@ -131,19 +128,12 @@ export default async function showForwardPopup(
       peer: await managers.appPeersManager.getInputPeerById(story.peerId)
     };
   } else if(peerIdMids) {
-    for(const fromPeerId in peerIdMids) {
-      const mids = peerIdMids[fromPeerId];
-      messageCount += mids.length;
-    }
-
-    const fromPeerIdStr = Object.keys(peerIdMids)[0];
-    const fromPeerId = fromPeerIdStr.toPeerId();
-    const mid = peerIdMids[fromPeerIdStr as any as number][0];
-    const firstMessage = await managers.appMessagesManager.getMessageByPeer(fromPeerId, mid) as Message.message;
+    messageCount = messages.length;
+    const firstMessage = messages[0] as Message.message;
     canCopyLink = !!firstMessage?.pFlags?.post;
     if(canCopyLink && videoTimestamp !== undefined) {
       // * a link with a time is a public channel's only, as tdesktop has it
-      username = await managers.appPeersManager.getPeerUsername(fromPeerId);
+      username = await managers.appPeersManager.getPeerUsername(Object.keys(peerIdMids)[0].toPeerId());
       canCopyLink = !!username;
     }
   }
@@ -236,7 +226,7 @@ export default async function showForwardPopup(
     monoforumThreadId?: number
   }, openChat: boolean) => {
     if(_onSelect) {
-      const res = _onSelect(peerId);
+      const res = _onSelect(peerId, threadId);
       if(res instanceof Promise) {
         await res;
       }
@@ -276,10 +266,12 @@ export default async function showForwardPopup(
     return success;
   };
 
+  const getSelectedPeerIds = () => (handle?.selector?.getSelected() ?? [])
+  .map((key) => String(key).split('_', 1)[0].toPeerId());
+
   const updateSendMenuPeerParams = () => {
     if(!sendMenu) return;
-    const selected = handle?.selector?.getSelected() ?? [];
-    const peerIds = selected.filter((k): k is PeerId => k.isPeerId());
+    const peerIds = getSelectedPeerIds();
     const allSelf = peerIds.length > 0 && peerIds.every((p) => p === rootScope.myId);
     const peerId = allSelf ?
       rootScope.myId :
@@ -316,8 +308,7 @@ export default async function showForwardPopup(
         handle.finalize();
       },
       canSendWhenOnline: async() => {
-        const selected = handle?.selector?.getSelected() ?? [];
-        const peerIds = selected.filter((k): k is PeerId => k.isPeerId());
+        const peerIds = getSelectedPeerIds();
         if(peerIds.length !== 1) return false;
         const peerId = peerIds[0];
         if(peerId === rootScope.myId || !peerId.isUser()) return false;
@@ -331,10 +322,7 @@ export default async function showForwardPopup(
       middleware: sendMenuMiddleware.get(),
       openSide: 'top-left',
       onContextElement: btn,
-      onOpen: () => {
-        const peerIds = (handle?.selector?.getSelected() ?? []).filter((k) => k.isPeerId());
-        return peerIds.length > 0;
-      }
+      onOpen: () => getSelectedPeerIds().length > 0
     });
 
     updateSendMenuPeerParams();
@@ -406,9 +394,7 @@ export default async function showForwardPopup(
     peerType: ['dialogs', 'contacts'],
     onSelect,
     onChange: () => {
-      const selected = handle.selector.getSelected() ?? [];
-      const peerIds = selected.filter((k): k is PeerId => k.isPeerId());
-      starsState.set('selectedPeers', peerIds);
+      starsState.set('selectedPeers', getSelectedPeerIds());
       updateSendMenuPeerParams();
     },
     multiSelect: 'hidden',
@@ -416,6 +402,7 @@ export default async function showForwardPopup(
     chatRightsActions,
     selfPresence: 'ChatYourSelf',
     useTopics: !noTopics,
+    suggestedTopic: noTopics || useIsFrozen() ? undefined : getScamForwardSuggestion(messages, myId, managers, chatRightsActions),
     ...(videoTimestamp !== undefined ? {
       titleLangKey: 'ShareAtTimeWith',
       titleLangArgs: [toHHMMSS(videoTimestamp)]

@@ -4,6 +4,7 @@ import {i18n} from '@lib/langPack';
 import apiManagerProxy from '@lib/apiManagerProxy';
 import rootScope from '@lib/rootScope';
 import generateFakeIcon from '@components/generateFakeIcon';
+import {getScamTopicId} from '@lib/scamGram/index';
 import generatePremiumIcon from '@components/generatePremiumIcon';
 import generateVerifiedIcon from '@components/generateVerifiedIcon';
 import {wrapAdaptiveCustomEmoji} from '@components/wrappers/customEmojiSimple';
@@ -34,12 +35,12 @@ export default async function generateTitleIcons({
 }): Promise<{elements: HTMLElement[]; botVerification?: HTMLElement;}> {
   peer ??= apiManagerProxy.getPeer(peerId);
   const elements: HTMLElement[] = [];
+  if(!noFakeIcon) {
+    const badge = generateFakeIcon((peer as User.user)?.pFlags, getScamTopicId(peerId));
+    if(badge) elements.push(badge);
+  }
   if(!peer) {
     return {elements};
-  }
-
-  if(((peer as Chat.channel).pFlags.fake || (peer as User.user).pFlags.scam) && !noFakeIcon) {
-    elements.push(generateFakeIcon((peer as User.user).pFlags.scam));
   }
 
   if(!noPremiumIcon && wrapOptions?.middleware) {

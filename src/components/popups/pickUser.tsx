@@ -37,6 +37,7 @@ import {ButtonIconTsx} from '@components/buttonIconTsx';
 import fastSmoothScroll from '@helpers/fastSmoothScroll';
 import {AppManagers} from '@lib/managers';
 import {REAL_FOLDERS} from '@lib/appManagers/constants';
+import noop from '@helpers/noop';
 
 type PopupPickUserSelectedItem = {
   peerId: PeerId,
@@ -57,6 +58,7 @@ export type PopupPickUserOptions = Modify<ConstructorParameters<typeof AppSelect
   initial?: PeerId[],
   prependPeerIds?: PeerId[],
   useTopics?: boolean,
+  suggestedTopic?: (middleware: Middleware) => Promise<{peerId: PeerId, threadId: number, subtitle: string} | undefined>,
   footerButtonProps?: Parameters<typeof PopupElement['FooterButton']>[0],
   footer?: (ctx: {multiSelect: Accessor<AppSelectPeers['multiSelect']>}) => JSX.Element,
   autoHeight?: boolean,
@@ -68,10 +70,12 @@ export type PopupPickUserOptions = Modify<ConstructorParameters<typeof AppSelect
 async function wrapTopicRow({
   peerId,
   threadId,
+  subtitle,
   middleware
 }: {
   peerId: PeerId,
   threadId: number,
+  subtitle?: string,
   middleware: Middleware
 }) {
   const size = makeMediaSize(32, 32);
@@ -102,6 +106,7 @@ async function wrapTopicRow({
       classList={{'selector-forum-topic-all': !threadId}}
     >
       <RowTsx.Title>{title}</RowTsx.Title>
+      {subtitle && <RowTsx.Subtitle>{subtitle}</RowTsx.Subtitle>}
       <RowTsx.Media size="abitbigger">{media}</RowTsx.Media>
     </RowTsx>
   ), middleware);
@@ -129,7 +134,7 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
   let transition: ReturnType<typeof TransitionSlider> | undefined;
   let forumNavigationItem: NavigationItem | undefined;
   let btnConfirm: HTMLButtonElement;
-  let isMonoforum = false;
+  const monoforumPeers = new Set<PeerId>();
   const selected: Array<PopupPickUserSelectedItem> = [];
 
   let context: PopupContextValue;
@@ -173,8 +178,8 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
     const threadId = _threadId ? +_threadId : undefined;
     const item: PopupPickUserSelectedItem = {
       peerId,
-      threadId: isMonoforum ? undefined : threadId,
-      monoforumThreadId: isMonoforum ? threadId : undefined,
+      threadId: monoforumPeers.has(peerId) ? undefined : threadId,
+      monoforumThreadId: monoforumPeers.has(peerId) ? threadId : undefined,
       key
     };
 
@@ -232,7 +237,7 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
     const fsMiddleware = fsMiddlewareHelper.get();
     const deferred = deferredPromise<void>();
     let offsetIndex: number, lastQuery: string, firstRender = true;
-    isMonoforum = _isMonoforum;
+    if(_isMonoforum) monoforumPeers.add(peerId);
     const selected = selector.getSelected();
     const fs = forumSelector = new AppSelectPeers({
       middleware: fsMiddleware,
@@ -347,7 +352,6 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
     };
     appNavigationController.pushItem(navigationItem);
     middleware.onClean(() => {
-      isMonoforum = false;
       appNavigationController.removeItem(navigationItem);
     });
   };
@@ -477,6 +481,7 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
         let _isMonoforum = false;
         if(
           options.useTopics &&
+          peerId.isPeerId() &&
           e.isTrusted &&
           (
             apiManagerProxy.isForum(peerId) ||
@@ -547,6 +552,23 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
           el.prepend(selector.checkbox(sel, 'white'));
         });
       });
+    }
+
+    if(options.suggestedTopic) {
+      options.suggestedTopic(middleware).then(async(topic) => {
+        if(!topic || !middleware()) return;
+        const row = await wrapTopicRow({...topic, middleware});
+        if(!middleware()) return;
+        const label = row.querySelector<HTMLElement>('.row-title');
+        row.prepend(selector.checkbox(selector.selected.has(row.dataset.peerId), undefined, label));
+        selector.searchSection.container.after(row);
+        const onSearchChange = selector.onSearchChange;
+        selector.onSearchChange = (query) => {
+          row.classList.toggle('hide', !!query);
+          onSearchChange?.(query);
+        };
+        row.classList.toggle('hide', !!selector.inputSearch.value);
+      }).catch(noop);
     }
 
     if(options.initial) {

@@ -55,6 +55,7 @@ const PrivacyAndSecurity: Component = () => {
   const [sensitiveHidden, setSensitiveHidden] = createSignal(true);
   // * undefined while the server has not said: the switch offers nothing until it does (the next open)
   const topPeersSignal = createSignal<boolean>();
+  const scamGramAutoReport = createSignal<boolean>();
   // * 0 until `account.getAccountTTL` answers — the screen does not wait for it
   const accountTTLSignal = createSignal(0);
 
@@ -316,6 +317,7 @@ const PrivacyAndSecurity: Component = () => {
           setPasscodeSubtitle(i18n(enabled ? 'PrivacyAndSecurity.Item.On' : 'PrivacyAndSecurity.Item.Off'));
         };
         tab.managers.appStateManager.getState().then((state) => {
+          scamGramAutoReport[1](!!state.scamGramAutoReportSince);
           setPasscodeEnabledState(state.settings?.passcode?.enabled || false);
           setPasscodeFrozen(false);
         });
@@ -644,6 +646,19 @@ const PrivacyAndSecurity: Component = () => {
         classList={{hide: newChatsHidden()}}
         contentProps={{ref: (el) => newChatsContent = el}}
       />
+      <Section caption="ScamGram.AutoReport.Info">
+        <Row>
+          <Row.CheckboxFieldToggle>
+            <CheckboxFieldTsx
+              toggle
+              signal={scamGramAutoReport}
+              disabled={scamGramAutoReport[0]() === undefined}
+              onChange={(enabled) => tab.managers.appStateManager.pushToState('scamGramAutoReportSince', enabled ? Math.floor(Date.now() / 1000) : 0)}
+            />
+          </Row.CheckboxFieldToggle>
+          <Row.Title>{i18n('ScamGram.AutoReport')}</Row.Title>
+        </Row>
+      </Section>
       <Section
         name="Privacy.SensitiveContent"
         caption="PrivacyAndSecurity.SensitiveDesc"

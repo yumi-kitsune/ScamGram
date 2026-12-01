@@ -258,6 +258,8 @@ export type State = {
   recentSearch: PeerId[],
   /** Peers whose chat was left behind — closed outright, or switched away from. Newest first. */
   recentlyClosedChats: PeerId[],
+  scamGramAutoReportSince: number,
+  scamGramFirstContacts: Record<PeerId, {date: number, blocked?: true, reported?: true, reportUnavailable?: true}>,
   /** The wallet each profile showed when last opened: the memory of whose address is whose */
   walletAddresses: {[userId: UserId]: string},
   version: typeof STATE_VERSION,
@@ -651,6 +653,8 @@ export const STATE_INIT: State = {
   topPeersCache: {},
   recentSearch: [],
   recentlyClosedChats: [],
+  scamGramAutoReportSince: 0,
+  scamGramFirstContacts: {},
   walletAddresses: {},
   version: STATE_VERSION,
   build: BUILD,

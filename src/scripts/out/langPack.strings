@@ -2493,6 +2493,7 @@
 "AskAQuestionInfo" = "Please note that Telegram Support is done by volunteers. We try to respond as quickly as possible, but it may take a while.\n\nPlease take a look at the [Telegram FAQ](https://telegram.org/faq#general-questions): it has answers to most questions and important tips for [troubleshooting](https://telegram.org/faq#troubleshooting).";
 "AskButton" = "Ask a volunteer";
 "ScamMessage" = "SCAM";
+"ScamGram.OpenListing" = "Open scam listing in @scamtrackinglist";
 "FakeMessage" = "FAKE";
 "TextCopied" = "Text copied to clipboard";
 "TextCopyFailed" = "Failed to copy text to clipboard";
@@ -2598,6 +2599,9 @@
 "NewChatsFromNonContacts" = "New chats from unknown users";
 "ArchiveAndMute" = "Archive and Mute";
 "ArchiveAndMuteInfo" = "Automatically archive and mute new chats, groups and channels from non-contacts.";
+"ScamGram.AutoReport" = "Automatically block and report listed senders";
+"ScamGram.AutoReport.Info" = "When a user listed by @ScamTracking starts a new private chat with you, ScamGram will block them and report the chat as spam to Telegram when available. Your messages are kept. Applies to this account in this browser.";
+"ScamGram.AutoReport.SearchKeywords" = "scam, scammers, spam, ScamGram, ScamTracking";
 "PrivacyVoiceMessages" = "Voice Messages";
 "PrivacyVoiceMessagesTitle" = "Who can send me voice or video messages?";
 "PrivacyVoiceMessagesInfo" = "You can restrict who can send you voice or video messages with granular precision.";

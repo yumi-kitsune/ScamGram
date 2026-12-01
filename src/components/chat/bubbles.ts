@@ -85,7 +85,8 @@ import forEachReverse from '@helpers/array/forEachReverse';
 import formatNumber from '@helpers/number/formatNumber';
 import getViewportSlice from '@helpers/dom/getViewportSlice';
 import SuperIntersectionObserver, {IntersectionCallback} from '@helpers/dom/superIntersectionObserver';
-import generateFakeIcon from '@components/generateFakeIcon';
+import {bindScamBubble} from '@components/scamGram/warnings';
+import {getScamGramMessageSender} from '@lib/scamGram/messageSender';
 import copyFromElement from '@helpers/dom/copyFromElement';
 import {getCodeBlockClickTarget, toggleCodeBlockWrap} from '@helpers/dom/codeBlockClick';
 import setAttachmentSize, {EXPAND_TEXT_WIDTH} from '@helpers/setAttachmentSize';
@@ -12588,6 +12589,7 @@ export default class ChatBubbles {
       guestChatViaFromId ||
       (showNameForVerificationCodes && !replyTo);
 
+    let senderBadgeRow: HTMLElement;
     let nameDiv: HTMLElement;
     if(isUnsupported) {
       bubble.classList.add('hide-name');
@@ -12774,11 +12776,7 @@ export default class ChatBubbles {
           nameDiv.append(title);
 
           if(!noColor) {
-            const peer = apiManagerProxy.getPeer(peerIdForColor);
-            const pFlags = (peer as User.user)?.pFlags;
-            if(pFlags && (pFlags.scam || pFlags.fake)) {
-              nameDiv.append(generateFakeIcon(pFlags.scam));
-            }
+            senderBadgeRow = nameDiv;
 
             if(!our) {
               nameDiv.classList.add('colored-name');
@@ -12921,6 +12919,11 @@ export default class ChatBubbles {
     } else {
       bubble.classList.add('hide-name');
     }
+
+    const scamSender = getScamGramMessageSender(message, rootScope.myId);
+    const flagPeerId = scamSender || (isMessage && !message.pFlags.out && message.fromId);
+    const senderFlags = flagPeerId ? (apiManagerProxy.getPeer(flagPeerId) as User.user)?.pFlags : undefined;
+    bindScamBubble(bubble, scamSender, middleware, senderBadgeRow, senderFlags);
 
     if(this.chat.type === ChatType.Pinned) {
       savedFrom = makeFullMid(this.chat.peerId, message.mid);
