@@ -1,6 +1,6 @@
 ## ScamGram
 
-ScamGram is a fork of Telegram Web K with scam warnings from @ScamTracking. It looks up Telegram user IDs in a public copy of @ScamTracking's index hosted by Countersign. A listed sender gets a red message background and a SCAM badge that opens their topic in @scamtrackinglist. When all selected messages come from one listed sender, their topic appears first in the forward picker. You choose whether to send the messages there. [Open ScamGram](https://yumi-kitsune.github.io/tweb/)
+ScamGram is a fork of Telegram Web K with scam warnings from @ScamTracking. It looks up Telegram user IDs in a public copy of @ScamTracking's index hosted by Countersign. A listed sender gets a red message background and a SCAM badge that opens their topic in @scamtrackinglist. When all selected messages come from one listed sender, their topic appears first in the forward picker. You choose whether to send the messages there. [Open ScamGram](https://yumi-kitsune.github.io/ScamGram/)
 
 On the first visit, ScamGram guides you through opening Telegram’s developer portal, signing in and creating an application under **API development tools**. If you already have an application, use its **App api_id** and **App api_hash**. Return to ScamGram and enter those two values to continue to Telegram sign-in. [Telegram developer portal](https://my.telegram.org/apps) · [Telegram’s instructions](https://core.telegram.org/api/obtaining_api_id)
 
