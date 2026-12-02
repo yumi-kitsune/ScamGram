@@ -463,7 +463,8 @@ export default class MTPNetworker {
       humanReadable: method
     };
 
-    log('call', method, message, params, options);
+    if(params?.api_hash) log('call', method, messageId);
+    else log('call', method, message, params, options);
 
     return this.pushMessage(message, options);
   }

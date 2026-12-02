@@ -62,6 +62,8 @@ const SignImportCard = lazy(() => import('@/pages/cards/SignImportCard'));
  * no keep-alive: every card runs `onMount` / `onCleanup` on each visit.
  */
 export default function AuthCardsHost(props: AuthFlowOptions & {ref: (host: AuthFlowHost) => void}): JSX.Element {
+  const apiSetupUrl = new URL(location.href);
+  apiSetupUrl.searchParams.set('apiSetup', '1');
   let hostEl!: HTMLElement;
   let scrollableEl!: HTMLDivElement;
   // * back or signed in: whichever came first is where the host goes
@@ -196,6 +198,7 @@ export default function AuthCardsHost(props: AuthFlowOptions & {ref: (host: Auth
           <div class={styles.cardsContainer}>
             <CardsTransition />
           </div>
+          {!props.overApp && <a class={styles.apiSetupLink} href={apiSetupUrl.href}>{I18n.i18n('ScamGram.ChangeApiCredentials')}</a>}
           <div class={styles.placeholder} />
         </Scrollable>
       </main>

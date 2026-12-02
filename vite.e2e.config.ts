@@ -114,13 +114,21 @@ export function optimizeDepsFor(cacheDir: string, optimizeDeps = baseConfig.opti
 
 const cacheDir = resolve(__dirname, 'tmp/vite-e2e-cache');
 
+const scamGramTestEntry: Plugin = {
+  name: 'scamgram-test-entry',
+  transformIndexHtml: {
+    order: 'pre',
+    handler: (html) => html.replace('src="src/scamGram.ts"', 'src="e2e/fixtures/scamGramTestEntry.ts"')
+  }
+};
+
 const config: UserConfig = {
   ...baseConfig,
   // Its own dependency cache, so a dev server re-optimising `node_modules/.vite` does not pull
   // modules out from under a run.
   cacheDir,
   optimizeDeps: optimizeDepsFor(cacheDir),
-  plugins: [...baseConfig.plugins, e2eImport, bundleReady],
+  plugins: [...baseConfig.plugins, scamGramTestEntry, e2eImport, bundleReady],
   server: {
     ...baseConfig.server,
     hmr: false,

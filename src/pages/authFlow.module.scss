@@ -103,6 +103,13 @@ $corner-button-size: 2.5rem;
   width: min(24.5rem, 100%);
 }
 
+.apiSetupLink {
+  align-self: center;
+  padding: .75rem;
+  color: var(--primary-color);
+  text-align: center;
+}
+
 // ----- Card scaffold (see AuthCard.tsx) -----------------------------
 
 // Single card surface. Page-specific tweaks live in the `.pageX` classes.

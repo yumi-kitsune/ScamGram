@@ -33,7 +33,10 @@ import {MainBroadcastChannelEvents, unversionedMainBroadcastChannelName} from '@
 import objectUrlRegistry from '@lib/mainWorker/objectUrlRegistry';
 import SharedObjectUrlCache, {getSharedObjectURLCacheStats, resetSharedObjectURLCaches} from '@lib/mainWorker/sharedObjectUrlCache';
 import TabIntervals from '@lib/mainWorker/tabIntervals';
+import {loadRuntimeApiCredentials, usePersonalApiCredentials} from '@lib/scamGram/runtimeApiCredentials';
 
+
+usePersonalApiCredentials();
 
 const log = logger('MTPROTO');
 // let haveState = false;
@@ -156,7 +159,14 @@ port.addMultipleEventsListeners({
 
   setLogBufferEnabled: (enabled) => setLogBufferEnabled(enabled),
 
-  state: ({state, resetStorages, pushedKeys, newVersion, oldVersion, userId, accountNumber, common, refetchStorages}) => {
+  state: async({state, resetStorages, pushedKeys, newVersion, oldVersion, userId, accountNumber, common, refetchStorages}) => {
+    // Managers wait for this account's state before opening a session. A tab rejoining an existing
+    // SharedWorker may have corrected the credentials since its networkers last sent initConnection.
+    if(await loadRuntimeApiCredentials() && appManagersManager.areManagersCreated) {
+      callbackify(appManagersManager.getManagersByAccount(), (accounts) => {
+        Object.values(accounts).forEach(({networkerFactory}) => networkerFactory.unsetConnectionInited());
+      });
+    }
     // if(haveState) {
     //   return;
     // }

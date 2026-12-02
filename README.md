@@ -2,6 +2,10 @@
 
 ScamGram is a local fork of Telegram Web K with scam warnings from @ScamTracking. It looks up Telegram user IDs in a public copy of @ScamTracking's index hosted by Countersign. A listed sender gets a red message background and a SCAM badge that opens their topic in @scamtrackinglist. When all selected messages come from one listed sender, their topic appears first in the forward picker. You choose whether to send the messages there.
 
+On the first visit, ScamGram guides you through opening Telegram’s developer portal, signing in and creating an application under **API development tools**. If you already have an application, use its **App api_id** and **App api_hash**. Return to ScamGram and enter those two values to continue to Telegram sign-in. [Telegram developer portal](https://my.telegram.org/apps) · [Telegram’s instructions](https://core.telegram.org/api/obtaining_api_id)
+
+The browser keeps the pair in IndexedDB for this site, including after you log out. A new browser profile, a different site origin, or clearing site data requires setup again. To correct a value, select **Change Telegram API credentials** on the sign-in screen, or open the client with `?apiSetup=1`. The client uses your credentials to connect directly to Telegram.
+
 Under **Settings → Privacy and Security**, you can enable automatic blocking and spam reporting for a listed user's first direct contact. Reports go to Telegram and the chat history stays available. The Countersign request downloads the whole index and sends no contact IDs or messages.
 
 Open a group’s profile, choose **Members**, and turn on **Scan mode** to check up to 1,000 members Telegram makes visible to your account. The list puts members flagged by Telegram or @ScamTracking first, followed by admins (including the owner), contacts, and everyone else. Members within each tier keep Telegram Web K’s usual activity order. Turn Scan mode off to restore the usual ordering.
@@ -37,9 +41,11 @@ ScamGram fetches @ScamTracking's index directly from Countersign on startup and 
 
 #### GitHub Pages
 
-When you're ready to publish, select **GitHub Actions** as the Pages source. After `pnpm test --run` and `pnpm run typecheck` pass, run `pnpm run build:static` and upload `tmp/static-site/tweb/` as the Pages artifact. Pages mounts the artifact at `/<repository>/` for a project site. Set your own `VITE_API_ID` and `VITE_API_HASH` during the release build.
+When you're ready to publish, select **GitHub Actions** as the Pages source. After `pnpm test --run` and `pnpm run typecheck` pass, run `pnpm run build:static` and upload `tmp/static-site/tweb/` as the Pages artifact. Pages mounts the artifact at `/<repository>/` for a project site. Publishing requires no personal Telegram API credentials. Each visitor supplies their own pair in the browser.
 
 ### Running in docker
+
+The upstream production image serves the Web K snapshot in `public/`. For ScamGram with personal API setup, deploy the static build described above.
 
 #### Developing: 
 * Install dependencies `docker-compose up tweb.dependencies`.

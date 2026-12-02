@@ -2495,6 +2495,7 @@
 "ScamMessage" = "SCAM";
 "ScamGram.OpenListing" = "Open scam listing in @scamtrackinglist";
 "ScamGram.ScanMode" = "Scan mode";
+"ScamGram.ChangeApiCredentials" = "Change Telegram API credentials";
 "ScamGram.MembersChecked_one" = "Checked %d member";
 "ScamGram.MembersChecked_other" = "Checked %d members";
 "ScamGram.ScanFailed" = "Couldn’t load the member list. Select Scan mode to retry.";

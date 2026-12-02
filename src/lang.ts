@@ -2767,6 +2767,7 @@ const lang = {
   'ScamMessage': 'SCAM',
   'ScamGram.OpenListing': 'Open scam listing in @scamtrackinglist',
   'ScamGram.ScanMode': 'Scan mode',
+  'ScamGram.ChangeApiCredentials': 'Change Telegram API credentials',
   'ScamGram.MembersChecked': {
     'one_value': 'Checked %d member',
     'other_value': 'Checked %d members'

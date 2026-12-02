@@ -1,5 +1,5 @@
 /// <reference types="vitest/config" />
-import {defineConfig, searchForWorkspaceRoot} from 'vite';
+import {defineConfig, searchForWorkspaceRoot, type ResolvedConfig} from 'vite';
 import solidPlugin from 'vite-plugin-solid';
 // @ts-ignore no type declarations
 import handlebars from 'vite-plugin-handlebars';
@@ -257,6 +257,16 @@ function __waitForPreloadedCss(link, dep) {
 
 export default defineConfig({
   plugins: [
+    {
+      name: 'scamgram-private-api-credentials',
+      configResolved(config: ResolvedConfig) {
+        // Keep a developer's .env.local pair out of client builds and the dev server. Upstream's Node
+        // test harness deliberately uses Vite's normal environment to connect to Telegram.
+        if(process.env.VITEST) return;
+        delete config.env.VITE_API_ID;
+        delete config.env.VITE_API_HASH;
+      }
+    },
     // devtools({
     //   /* features options - all disabled by default */
     //   autoname: true // e.g. enable autoname
