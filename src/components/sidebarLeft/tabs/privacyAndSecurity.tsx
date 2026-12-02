@@ -35,6 +35,7 @@ import {renderComponent} from '@helpers/solid/renderComponent';
 import type {AppPrivacyLastSeenTab} from '@components/solidJsTabs/tabs';
 import {hotReloadGuard} from '@lib/solidjs/hotReloadGuardProvider';
 import toastError from '@components/toastError';
+import OverwatchSettings from '@components/scamGram/overwatchSettings';
 
 const PrivacyAndSecurity: Component = () => {
   const [tab] = useSuperTab<typeof AppPrivacyAndSecurityTab>();
@@ -659,6 +660,7 @@ const PrivacyAndSecurity: Component = () => {
           <Row.Title>{i18n('ScamGram.AutoReport')}</Row.Title>
         </Row>
       </Section>
+      <OverwatchSettings title="ScamGram.Overwatch" resetTitle="ScamGram.Overwatch.Reset" />
       <Section
         name="Privacy.SensitiveContent"
         caption="PrivacyAndSecurity.SensitiveDesc"

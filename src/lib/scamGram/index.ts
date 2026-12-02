@@ -14,6 +14,10 @@ export function getScamTopicId(userId: number | string): number | undefined {
   return listings?.data[userId]?.topic_id;
 }
 
+export function getScamTopicUrl(topicId: number) {
+  return `https://t.me/${SCAM_TRACKING_USERNAME}/${topicId}`;
+}
+
 export function isListedScammer(userId: number | string) {
   return getScamTopicId(userId) !== undefined;
 }

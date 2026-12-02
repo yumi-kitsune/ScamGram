@@ -15,6 +15,7 @@ import {FontKey} from '@components/mediaEditor/types';
 import type {BotConnectionReview} from '@appManagers/appBusinessManager';
 import type {UnconfirmedAuthorization} from '@appManagers/appAccountManager';
 import type {ContactsSortMode} from '@appManagers/utils/users/sortContacts';
+import {emptyOverwatch, type OverwatchState} from '@lib/scamGram/overwatchState';
 
 // Factory tinted ("Dark") collapses onto the first base-color preset (blue) so the accent picker
 // can omit a separate "default" swatch — resetting to factory now reaches the same state the user
@@ -259,6 +260,7 @@ export type State = {
   /** Peers whose chat was left behind — closed outright, or switched away from. Newest first. */
   recentlyClosedChats: PeerId[],
   scamGramAutoReportSince: number,
+  scamGramOverwatch: OverwatchState,
   scamGramFirstContacts: Record<PeerId, {date: number, blocked?: true, reported?: true, reportUnavailable?: true}>,
   /** The wallet each profile showed when last opened: the memory of whose address is whose */
   walletAddresses: {[userId: UserId]: string},
@@ -654,6 +656,7 @@ export const STATE_INIT: State = {
   recentSearch: [],
   recentlyClosedChats: [],
   scamGramAutoReportSince: 0,
+  scamGramOverwatch: emptyOverwatch,
   scamGramFirstContacts: {},
   walletAddresses: {},
   version: STATE_VERSION,

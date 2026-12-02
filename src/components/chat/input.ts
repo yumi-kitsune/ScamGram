@@ -4862,8 +4862,7 @@ export default class ChatInput {
       }
 
       // * restore values
-      this.lastUrl = lastUrl;
-      this.noWebPage = true;
+      this.suppressWebPagePreview(lastUrl);
 
       if(needReturn) return;
     }
@@ -6435,7 +6434,12 @@ export default class ChatInput {
     return result;
   }
 
-  public async initMessageReply(replyTo: ReturnType<ChatInput['getReplyTo']>, automatic?: boolean) {
+  public suppressWebPagePreview(url: string) {
+    this.lastUrl = url;
+    this.noWebPage = true;
+  }
+
+  public async initMessageReply(replyTo: ReturnType<ChatInput['getReplyTo']>, automatic?: boolean, message?: MyMessage) {
     // * a reply the user starts needs the composer the theme picker stands in for; one the chat sets by itself (a
     // * draft, a force reply) waits behind it
     if(!automatic) this.chat.themeChooser?.close();
@@ -6445,7 +6449,7 @@ export default class ChatInput {
 
     let {replyToMsgId, replyToQuote, replyToPeerId, replyToPollOption} = replyTo;
     replyToPeerId ??= this.chat.peerId;
-    let message = await (
+    message ??= await (
       replyToPeerId ?
         this.managers.appMessagesManager.getMessageByPeer(replyToPeerId, replyToMsgId) :
         this.chat.getMessage(replyToMsgId)

@@ -1,0 +1,42 @@
+.scamgram-overwatch-alert {
+  position: fixed;
+  z-index: 3;
+  inset-block-start: calc(env(safe-area-inset-top, 0px) + 3.75rem);
+  inset-inline-end: calc(var(--safe-area-inset-inline-end, 0px) + .75rem);
+  box-sizing: border-box;
+  inline-size: min(21rem, calc(100% - 1.5rem - var(--safe-area-inset-inline-end, 0px)));
+  max-block-size: calc(100% - 4.5rem - env(safe-area-inset-top, 0px));
+  overflow-y: auto;
+  padding: .75rem 1rem .5rem;
+  border: 1px solid var(--border-color);
+  border-inline-start: .25rem solid var(--danger-color);
+  border-radius: .75rem;
+  background: var(--surface-color);
+  color: var(--primary-text-color);
+  box-shadow: var(--menu-box-shadow);
+  overflow-wrap: anywhere;
+
+  > span:not(:empty) {
+    margin-inline-start: .5rem;
+    color: var(--secondary-text-color);
+    font-size: var(--font-size-13);
+  }
+
+  > div:not(:empty) {
+    margin-block-start: .375rem;
+  }
+}
+
+.scamgram-overwatch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+
+  button {
+    min-block-size: 2.75rem;
+    padding-inline: .625rem;
+    border-radius: .5rem;
+    color: var(--primary-color);
+    font-weight: 600;
+  }
+}

@@ -19,6 +19,7 @@ import cancelEvent from '@helpers/dom/cancelEvent';
 import {getMiddleware, Middleware, MiddlewareHelper} from '@helpers/middleware';
 import {BotMenuButton, BotPreviewMedia, ChannelParticipant, Chat, ChatFull, ChatParticipant, ChatParticipants, Document, Message, MessageMedia, MessagesChats, MessagesFilter, Peer, Photo, StoryItem, Update, User, UserFull, UsersUsers, WebPage} from '@layer';
 import SortedUserList, {SortedUserListRank} from '@components/sortedUserList';
+import ScanMemberList from '@components/scamGram/scanMemberList';
 import findUpTag from '@helpers/dom/findUpTag';
 import mediaSizes from '@helpers/mediaSizes';
 import IS_TOUCH_SUPPORTED from '@environment/touchSupport';
@@ -2204,7 +2205,8 @@ export default class AppSearchSuper {
     const middleware = this.middleware.get();
     let promise: Promise<void>;
 
-    const renderParticipants = async(participants: (ChatParticipant | ChannelParticipant | Chat)[]) => {
+    const renderParticipants = async(participants: (ChatParticipant | ChannelParticipant | Chat)[], isCurrent?: () => boolean) => {
+      isCurrent ??= middleware;
       if(this.loadMutex) {
         await this.loadMutex;
 
@@ -2213,13 +2215,15 @@ export default class AppSearchSuper {
         }
       }
 
+      if(!isCurrent()) return;
       let membersList = this.membersList,
         membersParticipantMap = this.membersParticipantMap,
         membersMiddlewareHelper = this.membersMiddlewareHelper;
       if(!membersList) {
         membersParticipantMap = this.membersParticipantMap = new Map();
         membersMiddlewareHelper = this.membersMiddlewareHelper = getMiddleware();
-        membersList = this.membersList = new SortedUserList({
+        const MemberList = chatId ? ScanMemberList : SortedUserList;
+        membersList = this.membersList = new MemberList({
           lazyLoadQueue: this.lazyLoadQueue,
           rippleEnabled: false,
           managers,
@@ -2257,6 +2261,9 @@ export default class AppSearchSuper {
 
         if(chatId) {
           const middleware = membersMiddlewareHelper.get();
+          if(membersList instanceof ScanMemberList) {
+            membersList.mountScanMode({chatId, managers, middleware, participants: membersParticipantMap, renderParticipants});
+          }
           createParticipantContextMenu({
             chatId,
             listenTo: membersList.list,
@@ -2409,6 +2416,7 @@ export default class AppSearchSuper {
         return true;
       });
 
+      if(!isCurrent()) return;
       for(const {peerId, rank, participant} of filtered) {
         if(rank) {
           membersList.ranks.set(peerId, rank);
@@ -2458,8 +2466,8 @@ export default class AppSearchSuper {
           return;
         }
 
-        const list = mediaTab.itemsTab.firstElementChild as HTMLUListElement;
-        this.nextRates[mediaTab.type] = (list ? list.childElementCount : 0) + participants.participants.length;
+        // The server cursor counts returned entries, independently of extra or filtered member rows.
+        this.nextRates[mediaTab.type] = (this.nextRates[mediaTab.type] || 0) + participants.participants.length;
 
         if(participants.participants.length < LOAD_COUNT) {
           this.loaded[mediaTab.type] = true;

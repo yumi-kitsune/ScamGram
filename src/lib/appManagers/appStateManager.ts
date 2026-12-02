@@ -9,6 +9,7 @@ import {StoragesResults} from '@appManagers/utils/storages/loadStorages';
 import commonStateStorage from '@lib/commonStateStorage';
 import callbackify from '@helpers/callbackify';
 import isObject from '@helpers/object/isObject';
+import {updateOverwatchState, type OverwatchAction} from '@lib/scamGram/overwatchState';
 
 export type ResetStoragesPromise = CancellablePromise<{
   storages: Map<keyof StoragesResults, (PeerId | UserId | ChatId)[]>,
@@ -36,6 +37,10 @@ export default class AppStateManager {
 
   public getState() {
     return Promise.resolve(this.state);
+  }
+
+  public updateScamGramOverwatch(action: OverwatchAction) {
+    return updateOverwatchState(this, this.accountNumber, action);
   }
 
   public setByKey(key: string, value: any) {

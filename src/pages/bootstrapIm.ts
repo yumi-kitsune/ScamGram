@@ -3,6 +3,7 @@ import loadFonts from '@helpers/dom/loadFonts';
 import {doubleRaf} from '@helpers/schedulers';
 import isNativeVoiceRecorderSupported from '@helpers/voiceRecorder/isNativeSupported';
 import rootScope from '@lib/rootScope';
+import {startOverwatch} from '@lib/scamGram/overwatch';
 
 import {disposeActiveAuthFlow} from '@/pages/mountAuthFlow';
 import {onStartImportFailed} from '@/pages/deactivatedScreen';
@@ -23,6 +24,7 @@ export async function bootstrapIm(): Promise<void> {
   if(bootstrapped) return;
   bootstrapped = true;
 
+  startOverwatch();
   await rootScope.managers.appStateManager.pushToState('authState', {_: 'authStateSignedIn'});
 
   const pageChatsEl = document.getElementById('page-chats');

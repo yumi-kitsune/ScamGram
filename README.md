@@ -4,6 +4,12 @@ ScamGram is a local fork of Telegram Web K with scam warnings from @ScamTracking
 
 Under **Settings → Privacy and Security**, you can enable automatic blocking and spam reporting for a listed user's first direct contact. Reports go to Telegram and the chat history stays available. The Countersign request downloads the whole index and sends no contact IDs or messages.
 
+Open a group’s profile, choose **Members**, and turn on **Scan mode** to check up to 1,000 members Telegram makes visible to your account. The list puts members flagged by Telegram or @ScamTracking first, followed by admins (including the owner), contacts, and everyone else. Members within each tier keep Telegram Web K’s usual activity order. Turn Scan mode off to restore the usual ordering.
+
+When a scan finds flagged accounts, ScamGram tries to copy a report you can paste into a message to the group admin. Each entry includes the account’s Telegram ID and its @ScamTracking topic link when available. **View report** shows the text, and **Copy report** copies it again. If a mobile browser blocks clipboard access, select the text and use the device’s Copy command.
+
+Turn on **Settings → Privacy and Security → Overwatch mode** to watch incoming group messages and joins for this account while ScamGram is running. **Address** opens the triggering message or join and prepares the editable reply “Hey, this is a listed scammer” with a link on “listed scammer” to the account’s @ScamTracking topic. You choose whether to send it. **Dismiss** moves to the next alert. Handled chat–account pairs stay quiet until you choose **Reset handled alerts**. Pending alerts survive reloads and pause while Overwatch is off.
+
 
 ### Developing
 Install dependencies with:
