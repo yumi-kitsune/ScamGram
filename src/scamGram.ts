@@ -1,4 +1,5 @@
 import {IS_POPUP_SANDBOX, IS_WIDGET_SANDBOX} from '@config/debug';
+import {checkSyncNotice} from '@components/scamGram/syncNotice';
 import {readApiCredentials, saveApiCredentials} from '@lib/scamGram/apiCredentials';
 import {setRuntimeApiCredentials, usePersonalApiCredentials} from '@lib/scamGram/runtimeApiCredentials';
 
@@ -9,6 +10,7 @@ async function start() {
     ((import.meta.env.DEV || import.meta.env.VITE_PREVIEW) && IS_WIDGET_SANDBOX);
   if(!fixture) {
     const url = new URL(location.href);
+    if(url.origin === 'https://yumi-kitsune.github.io' && url.pathname.startsWith('/ScamGram/')) void checkSyncNotice();
     const edit = url.searchParams.get('apiSetup') === '1';
     let credentials = await readApiCredentials().catch((): undefined => undefined);
     if(edit || !credentials) {

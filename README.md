@@ -43,6 +43,16 @@ ScamGram fetches @ScamTracking's index directly from Countersign on startup and 
 
 Select **GitHub Actions** as the publishing source in the repository’s **Settings → Pages**. Each push to `master` runs the ScamGram tests and project typecheck, builds the static client, and deploys `tmp/static-site/tweb/` to Pages. Each visitor supplies their own Telegram API credentials in the browser. [Deployment workflow](.github/workflows/scamgram-pages.yml)
 
+#### Upstream updates
+
+GitHub Actions checks `morethanwords/tweb` daily at 09:23 UTC. It tests a merge of upstream `master` with ScamGram and publishes it after the checks pass. A conflict or failed check pauses automatic updates and keeps the last working site available.
+
+On opening the public site, ScamGram checks the pause status on the separate `scamgram-sync-status` branch. While paused, it shows a dismissible notice at most once every seven days per browser profile. This request goes to GitHub and contains no Telegram data.
+
+To resume, open the failed run in **Actions → Sync ScamGram with upstream** to see which step failed. Resolve any conflict on ScamGram’s `master` with a normal merge that preserves both histories, or fix the failing check. Choose **Run workflow** on `master`. The notice clears after a successful deployment. [Upstream sync runs](https://github.com/yumi-kitsune/ScamGram/actions/workflows/scamgram-upstream.yml)
+
+GitHub can disable scheduled workflows after 60 days without repository activity. If Actions shows the workflow as disabled, choose **Enable workflow**, then **Run workflow** to check immediately. [GitHub’s scheduling policy](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+
 ### Running in docker
 
 The upstream production image serves the Web K snapshot in `public/`. For ScamGram with personal API setup, deploy the static build described above.

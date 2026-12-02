@@ -1,3 +1,5 @@
+import {openDeviceStorage} from '@lib/scamGram/deviceStorage';
+
 export type ApiCredentials = {id: number, hash: string};
 
 export function parseApiId(value: unknown): number | undefined {
@@ -15,16 +17,7 @@ export function parseApiHash(value: unknown): string | undefined {
 // A device-wide pair must be readable by both the setup page and MTProto workers, including a service worker.
 // Keep this database independent of Telegram sessions so logging out does not require another portal visit.
 async function accessCredentials(value?: ApiCredentials): Promise<unknown> {
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const open = indexedDB.open('scamgram-device', 1);
-    open.onupgradeneeded = () => open.result.createObjectStore('settings');
-    open.onerror = () => reject(open.error);
-    open.onblocked = () => {
-      open.onsuccess = () => open.result.close();
-      reject(new Error('Device storage is busy'));
-    };
-    open.onsuccess = () => resolve(open.result);
-  });
+  const db = await openDeviceStorage();
   try {
     return await new Promise((resolve, reject) => {
       const transaction = db.transaction('settings', value ? 'readwrite' : 'readonly');

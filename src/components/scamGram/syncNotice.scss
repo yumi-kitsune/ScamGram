@@ -1,0 +1,29 @@
+.scamgram-sync-notice {
+  position: fixed;
+  z-index: 10;
+  inset-block-end: calc(env(safe-area-inset-bottom, 0px) + .75rem);
+  inset-inline-end: calc(var(--safe-area-inset-inline-end, 0px) + .75rem);
+  box-sizing: border-box;
+  max-inline-size: min(26rem, calc(100% - 1.5rem - var(--safe-area-inset-inline-end, 0px)));
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .6rem .8rem;
+  border: 1px solid var(--border-color, #8995a0);
+  border-radius: .6rem;
+  background: var(--surface-color, Canvas);
+  color: var(--primary-text-color, CanvasText);
+  font: .9375rem/1.4 system-ui, sans-serif;
+  box-shadow: 0 2px 10px #0002;
+
+  button {
+    background: transparent;
+    border: 0;
+    padding: .6rem;
+    min-block-size: 2.75rem;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+}
