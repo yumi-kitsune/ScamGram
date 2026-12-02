@@ -1,6 +1,6 @@
 ## ScamGram
 
-ScamGram is a local fork of Telegram Web K with scam warnings from @ScamTracking. It looks up Telegram user IDs in a public copy of @ScamTracking's index hosted by Countersign. A listed sender gets a red message background and a SCAM badge that opens their topic in @scamtrackinglist. When all selected messages come from one listed sender, their topic appears first in the forward picker. You choose whether to send the messages there.
+ScamGram is a fork of Telegram Web K with scam warnings from @ScamTracking. It looks up Telegram user IDs in a public copy of @ScamTracking's index hosted by Countersign. A listed sender gets a red message background and a SCAM badge that opens their topic in @scamtrackinglist. When all selected messages come from one listed sender, their topic appears first in the forward picker. You choose whether to send the messages there. [Open ScamGram](https://yumi-kitsune.github.io/tweb/)
 
 On the first visit, ScamGram guides you through opening Telegram’s developer portal, signing in and creating an application under **API development tools**. If you already have an application, use its **App api_id** and **App api_hash**. Return to ScamGram and enter those two values to continue to Telegram sign-in. [Telegram developer portal](https://my.telegram.org/apps) · [Telegram’s instructions](https://core.telegram.org/api/obtaining_api_id)
 
@@ -41,7 +41,7 @@ ScamGram fetches @ScamTracking's index directly from Countersign on startup and 
 
 #### GitHub Pages
 
-When you're ready to publish, select **GitHub Actions** as the Pages source. After `pnpm test --run` and `pnpm run typecheck` pass, run `pnpm run build:static` and upload `tmp/static-site/tweb/` as the Pages artifact. Pages mounts the artifact at `/<repository>/` for a project site. Publishing requires no personal Telegram API credentials. Each visitor supplies their own pair in the browser.
+Select **GitHub Actions** as the publishing source in the repository’s **Settings → Pages**. Each push to `master` runs the ScamGram tests and project typecheck, builds the static client, and deploys `tmp/static-site/tweb/` to Pages. Each visitor supplies their own Telegram API credentials in the browser. [Deployment workflow](.github/workflows/scamgram-pages.yml)
 
 ### Running in docker
 
