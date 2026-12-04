@@ -13,7 +13,6 @@ import {updateOverwatchState, type OverwatchAction} from '@lib/scamGram/overwatc
 
 export type ResetStoragesPromise = CancellablePromise<{
   storages: Map<keyof StoragesResults, (PeerId | UserId | ChatId)[]>,
-  refetch?: boolean,
   callback: () => Promise<void>
 }>;
 
