@@ -24,7 +24,10 @@ function chatFixture() {
   };
   return {
     ...target, input, middlewareHelper: getMiddleware(), setMessageId: vi.fn(), message,
-    managers: {appMessagesManager: {reloadMessage: vi.fn(async() => message)}, appDraftsManager: {getDraft: vi.fn()}}
+    managers: {
+      appMessagesManager: {reloadMessage: vi.fn(async() => message), isMessageKnownUnavailable: vi.fn()},
+      appDraftsManager: {getDraft: vi.fn()}
+    }
   };
 }
 
@@ -64,12 +67,21 @@ describe('addressing an Overwatch alert', () => {
     expect(input.setInputValue).not.toHaveBeenCalled();
   });
 
-  it.each(['account', 'chat', 'deleted', 'read-only'])('stops when the target becomes unavailable (%s)', async(reason) => {
+  it.each(['deleted', 'missing', 'network'])('leaves the composer alone when a target cannot be loaded (%s)', async(reason) => {
+    const {input, managers, message} = im.chat;
+    if(reason === 'deleted') message.deleted = true;
+    else managers.appMessagesManager.reloadMessage.mockResolvedValue(undefined);
+    managers.appMessagesManager.isMessageKnownUnavailable.mockResolvedValue(reason === 'missing');
+    expect(await open()).toBe(reason === 'network' ? 'unavailable' : 'missing');
+    expect(input.initMessageReply).not.toHaveBeenCalled();
+    expect(input.setInputValue).not.toHaveBeenCalled();
+  });
+
+  it.each(['account', 'chat', 'read-only'])('stops when the target becomes unavailable (%s)', async(reason) => {
     const chat = im.chat;
     chat.managers.appMessagesManager.reloadMessage.mockImplementation(async() => {
       if(reason === 'account') session.leaving = true;
       if(reason === 'chat') im.chat = chatFixture();
-      if(reason === 'deleted') chat.message.deleted = true;
       if(reason === 'read-only') chat.input.canSendPlain.mockReturnValue(false);
       return chat.message;
     });

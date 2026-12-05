@@ -7,7 +7,7 @@ import type {mountOverwatchAlert} from '@components/scamGram/overwatchAlert';
 import type {addressOverwatchAlert} from '@components/scamGram/overwatchReply';
 
 const panel = {show: vi.fn<ReturnType<typeof mountOverwatchAlert>['show']>(), destroy: vi.fn()};
-const compose = vi.fn<typeof addressOverwatchAlert>();
+const compose = vi.hoisted(() => vi.fn<typeof addressOverwatchAlert>());
 const root = vi.hoisted(() => new EventTarget());
 const events = new Set<(event: OverwatchEvent) => void>();
 const accounts = new Map<number, OverwatchState>();

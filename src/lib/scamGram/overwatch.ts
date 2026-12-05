@@ -3,6 +3,8 @@ import {getAccountSession, isSessionLeaving, type AccountSession} from '@lib/acc
 import type {AppManagers} from '@lib/managers';
 import rootScope from '@lib/rootScope';
 import {mountOverwatchAlert} from '@components/scamGram/overwatchAlert';
+// Keep Address available in open tabs after Pages replaces the previous build's files.
+import {addressOverwatchAlert, type OverwatchReplyError} from '@components/scamGram/overwatchReply';
 import {getScamTopicId, isScamIndexLive, loadScamIndex} from './index';
 import {subscribeOverwatchEvents, type OverwatchEvent} from './overwatchEvents';
 import {hasOverwatchPair, sameOverwatchAlert, type OverwatchAction, type OverwatchAlert, type OverwatchState} from './overwatchState';
@@ -15,7 +17,7 @@ type AccountWatch = {
   stopEvents?: () => void,
   panel?: ReturnType<typeof mountOverwatchAlert>,
   busy?: boolean,
-  error?: 'draft' | 'unavailable'
+  error?: OverwatchReplyError
 };
 
 let active: AccountWatch;
@@ -98,7 +100,7 @@ async function handle(watch: AccountWatch, alert: OverwatchAlert, address: boole
     await apply(watch, {type: 'read'});
     if(!pending()) return;
     if(address) {
-      const [{addressOverwatchAlert}] = await Promise.all([import('@components/scamGram/overwatchReply'), loadScamIndex()]);
+      await loadScamIndex();
       if(!pending()) return;
       const topicId = getScamTopicId(alert.userId);
       const result = topicId ? await addressOverwatchAlert({...alert, topicId}, pending) : 'unavailable';

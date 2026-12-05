@@ -2798,6 +2798,7 @@ const lang = {
   'ScamGram.Overwatch.Address': 'Address',
   'ScamGram.Overwatch.Dismiss': 'Dismiss',
   'ScamGram.Overwatch.DraftConflict': 'This chat already has a draft. Finish or clear it, then choose Address again.',
+  'ScamGram.Overwatch.Missing': 'The original message is no longer available in this chat. You can dismiss this alert.',
   'ScamGram.Overwatch.Unavailable': 'Couldn’t prepare this reply. You can try again or dismiss the alert.',
   'FakeMessage': 'FAKE',
   'TextCopied': 'Text copied to clipboard',

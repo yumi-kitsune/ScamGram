@@ -6,6 +6,7 @@ import getPeerActiveUsernames from '@appManagers/utils/peers/getPeerActiveUserna
 import {getUserSortName} from '@appManagers/utils/users/sortContacts';
 import {i18n} from '@lib/langPack';
 import {sameOverwatchAlert, type OverwatchAlert} from '@lib/scamGram/overwatchState';
+import type {OverwatchReplyError} from '@components/scamGram/overwatchReply';
 import './overwatchAlert.scss';
 
 export function mountOverwatchAlert() {
@@ -36,7 +37,7 @@ export function mountOverwatchAlert() {
 
   let current: OverwatchAlert;
   let lastCount: number;
-  let lastError: 'draft' | 'unavailable';
+  let lastError: OverwatchReplyError;
   return {
     show(alert: OverwatchAlert, count: number, busy: boolean, error: typeof lastError | undefined,
       onAddress: () => void, onDismiss: () => void) {
@@ -56,9 +57,15 @@ export function mountOverwatchAlert() {
       }
       if(error !== lastError) {
         lastError = error;
-        errorText.replaceChildren(...(error ? [i18n(error === 'draft' ? 'ScamGram.Overwatch.DraftConflict' : 'ScamGram.Overwatch.Unavailable')] : []));
+        const messages = {
+          draft: 'ScamGram.Overwatch.DraftConflict',
+          missing: 'ScamGram.Overwatch.Missing',
+          unavailable: 'ScamGram.Overwatch.Unavailable'
+        } as const;
+        errorText.replaceChildren(...(error ? [i18n(messages[error])] : []));
       }
-      address.disabled = dismiss.disabled = busy;
+      address.disabled = busy || error === 'missing';
+      dismiss.disabled = busy;
       address.onclick = onAddress;
       dismiss.onclick = onDismiss;
     },

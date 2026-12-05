@@ -1,7 +1,16 @@
-import {expect} from '@playwright/test';
+import {expect, type Page} from '@playwright/test';
 import type {OverwatchAction} from '@lib/scamGram/overwatchState';
 import {test} from './workerContext';
 import {preparePopupSandbox} from './popupSandbox.helpers';
+
+async function useListedAccounts(page: Page) {
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (url, options) => url === 'https://countersign.chat/api/scammer_ids_v2.json' ?
+      Promise.resolve(Response.json({generated_at: 1, count: 2, data: {9001: {topic_id: 12}, 9002: {topic_id: 15}}})) :
+      fetch(url, options);
+  });
+}
 
 test('Overwatch keeps queued alerts actionable without taking focus from the editor', async({page}) => {
   await page.setViewportSize({width: 320, height: 640});
@@ -58,13 +67,63 @@ test('Overwatch keeps queued alerts actionable without taking focus from the edi
   await harness.dispose();
 });
 
-test('Overwatch settings control incoming alerts and reset handled pairs', async({page}) => {
-  await page.addInitScript(() => {
-    const fetch = window.fetch.bind(window);
-    window.fetch = (url, options) => url === 'https://countersign.chat/api/scammer_ids_v2.json' ?
-      Promise.resolve(Response.json({generated_at: 1, count: 2, data: {9001: {topic_id: 12}, 9002: {topic_id: 15}}})) :
-      fetch(url, options);
+test('a missing Overwatch trigger stays queued until dismissed, while a lookup failure can be retried', async({page}) => {
+  await useListedAccounts(page);
+  await preparePopupSandbox(page, false);
+  const harness = await page.evaluateHandle(async() => {
+    const [{startOverwatch}, {nextOverwatchState}, {getMockManagers, useMockManagers}, {hotReloadGuard}, {getMiddleware}] = await Promise.all([
+      window.e2eImport('/src/lib/scamGram/overwatch.ts'), window.e2eImport('/src/lib/scamGram/overwatchState.ts'),
+      window.e2eImport('/src/components/popupSandbox/environment.ts'), window.e2eImport('/src/lib/solidjs/hotReloadGuardProvider.tsx'),
+      window.e2eImport('/src/helpers/middleware.ts')
+    ]);
+    const peerId = -31;
+    const first = {peerId, mid: 45, userId: 9001, topicId: 12, kind: 'message', date: 1};
+    let state = {since: 1, revision: 1, seen: {}, pending: [first, {...first, userId: 9002, topicId: 15, mid: 46}]};
+    let attempts = 0;
+    const mocks = getMockManagers();
+    mocks.override({
+      appStateManager: {updateScamGramOverwatch: (action: OverwatchAction) => state = nextOverwatchState(state, action)},
+      appMessagesManager: {
+        // Both a failed fetch and a confirmed deletion can return no message.
+        reloadMessage: (): undefined => { ++attempts; return undefined; },
+        isMessageKnownUnavailable: (peer: number, mid: number) => attempts > 1 && peer === peerId && mid === first.mid
+      }
+    });
+    const restore = useMockManagers();
+    const oldIm = hotReloadGuard.appImManager;
+    hotReloadGuard.appImManager = {managers: mocks.managers, setInnerPeer: async() => {},
+      chat: {peerId, managers: mocks.managers, middlewareHelper: getMiddleware()}};
+    document.getElementById('page-chats').style.display = 'block';
+    const stop = startOverwatch();
+    return {
+      pending: () => state.pending.map((alert) => alert.mid),
+      close() { stop(); hotReloadGuard.appImManager = oldIm; restore(); }
+    };
   });
+
+  const alert = page.getByRole('complementary', {name: 'Overwatch alert'});
+  const address = alert.getByRole('button', {name: 'Address', exact: true});
+  const dismiss = alert.getByRole('button', {name: 'Dismiss', exact: true});
+  const reason = alert.getByRole('status').last();
+  await address.click();
+  await expect(reason).toContainText(/try again/i);
+  await expect(address).toBeEnabled();
+  await address.click();
+  await expect(reason).toContainText(/original message.*no longer available/i);
+  await expect(address).toBeDisabled();
+  await expect(dismiss).toBeEnabled();
+  expect(await harness.evaluate((view) => view.pending())).toEqual([45, 46]);
+  await dismiss.click();
+  await expect(alert.getByRole('status').first()).toContainText('9002');
+  await expect(reason).toBeEmpty();
+  await expect(address).toBeEnabled();
+  expect(await harness.evaluate((view) => view.pending())).toEqual([46]);
+  await harness.evaluate((view) => view.close());
+  await harness.dispose();
+});
+
+test('Overwatch settings control incoming alerts and reset handled pairs', async({page}) => {
+  await useListedAccounts(page);
   await preparePopupSandbox(page, false, {a11y: true});
   const harness = await page.evaluateHandle(async() => {
     const [{default: Settings}, {startOverwatch}, {emptyOverwatch, nextOverwatchState}, {default: rootScope},

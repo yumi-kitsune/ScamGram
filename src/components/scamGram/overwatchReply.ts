@@ -3,7 +3,8 @@ import {getScamTopicUrl} from '@lib/scamGram/index';
 import {hotReloadGuard} from '@lib/solidjs/hotReloadGuardProvider';
 
 type Target = {peerId: PeerId, mid: number, threadId?: number, topicId: number};
-type ReplyResult = 'ready' | 'draft' | 'unavailable';
+export type OverwatchReplyError = 'draft' | 'missing' | 'unavailable';
+type ReplyResult = 'ready' | OverwatchReplyError;
 
 export async function addressOverwatchAlert({peerId, mid, threadId, topicId}: Target, isCurrent: () => boolean): Promise<ReplyResult> {
   const session = getAccountSession();
@@ -25,9 +26,15 @@ export async function addressOverwatchAlert({peerId, mid, threadId, topicId}: Ta
       chat.managers.appMessagesManager.reloadMessage(peerId, mid),
       chat.managers.appDraftsManager.getDraft(peerId, threadId)
     ]);
+    if(!inChat()) return 'unavailable';
+    if(!message) {
+      const missing = await chat.managers.appMessagesManager.isMessageKnownUnavailable(peerId, mid);
+      return missing && inChat() ? 'missing' : 'unavailable';
+    }
+    if(message.peerId !== peerId || message.mid !== mid) return 'unavailable';
+    if('deleted' in message && message.deleted) return 'missing';
     const input = chat.input;
-    if(!inChat() || !message || ('deleted' in message && message.deleted) || message.peerId !== peerId || message.mid !== mid ||
-      !input?.messageInput || !input.canSendPlain()) return 'unavailable';
+    if(!input?.messageInput || !input.canSendPlain()) return 'unavailable';
     // A saved draft can still be restoring into the field when an unopened chat first becomes visible.
     if(savedDraft || input.getCurrentInputAsDraft() || input.helperType || input.forwarding || input.recording || input.suggestedPost) {
       return 'draft';

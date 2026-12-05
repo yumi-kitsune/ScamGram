@@ -8668,6 +8668,12 @@ export class AppMessagesManager extends AppManager {
     return this.deletedMessages.has(`${this.getMessageIdPeerId(peerId, mid)}_${mid}`);
   }
 
+  /** A deletion, a successful lookup with no message, or a server history cutoff. A failed request is retryable. */
+  public isMessageKnownUnavailable(peerId: PeerId, mid: number) {
+    const key = `${this.getMessageIdPeerId(peerId, mid)}_${mid}`;
+    return this.deletedMessages.has(key) || this.missingMessages.has(key) || this.isMessageIdUnavailableByChannelCutoff(peerId, mid);
+  }
+
   public getChannelAvailableMinIdGeneration(peerId?: PeerId) {
     return peerId === undefined ?
       this.channelAvailableMinIdsGeneration :

@@ -1215,6 +1215,7 @@ describe('manager cache race guards', () => {
 
       const promise = manager.getRichMessage(peerId, mid);
       (manager as any).handleDeletedMessages(peerId, storage, [mid]);
+      expect(manager.isMessageKnownUnavailable(peerId, mid)).toBe(true);
       result.resolve({
         _: 'messages.messages',
         messages: [message],
@@ -2325,6 +2326,13 @@ describe('manager cache race guards', () => {
           waitingTranscriptions: new Map()
         });
 
+        // A network failure leaves the message available for the next lookup.
+        invokeApiSingle.mockRejectedValueOnce(new Error('offline'));
+        const failed = manager.reloadMessage(channelPeerId, requestedMid);
+        await vi.runOnlyPendingTimersAsync();
+        await expect(failed).resolves.toBeUndefined();
+        expect(manager.isMessageKnownUnavailable(channelPeerId, requestedMid)).toBe(false);
+
         const aba = manager.reloadMessage(channelPeerId, requestedMid);
         await vi.runOnlyPendingTimersAsync();
         manager.channelAvailableMinIds.set(channelPeerId, requestedMid);
@@ -2340,7 +2348,7 @@ describe('manager cache race guards', () => {
         });
         await Promise.resolve();
         await vi.runOnlyPendingTimersAsync();
-        expect(invokeApiSingle).toHaveBeenCalledTimes(2);
+        expect(invokeApiSingle).toHaveBeenCalledTimes(3);
         expect(saveApiResult).not.toHaveBeenCalled();
 
         const currentMessage = {...staleMessage, message: 'current'};
@@ -2350,6 +2358,7 @@ describe('manager cache race guards', () => {
         };
         transports[1].resolve(currentResult);
         await expect(aba).resolves.toBe(currentMessage);
+        expect(manager.isMessageKnownUnavailable(channelPeerId, requestedMid)).toBe(false);
         expect(saveApiResult).toHaveBeenCalledTimes(1);
         expect(saveApiResult).toHaveBeenCalledWith(currentResult);
 
@@ -2364,6 +2373,7 @@ describe('manager cache race guards', () => {
         });
         await expect(missing).resolves.toBeUndefined();
         expect(manager.missingMessages.has(`${channelPeerId}_${missingMid}`)).toBe(true);
+        expect(manager.isMessageKnownUnavailable(channelPeerId, missingMid)).toBe(true);
 
         const hiddenMid = requestedMid + 2;
         const hidden = manager.reloadMessage(channelPeerId, hiddenMid);
@@ -2383,8 +2393,10 @@ describe('manager cache race guards', () => {
         });
         await Promise.resolve();
         expect(manager.missingMessages.has(`${channelPeerId}_${hiddenMid}`)).toBe(false);
+        expect(manager.isMessageKnownUnavailable(channelPeerId, hiddenMid)).toBe(true);
         manager.channelAvailableMinIds.delete(channelPeerId);
         manager.bumpChannelAvailableMinIdGeneration(channelPeerId);
+        expect(manager.isMessageKnownUnavailable(channelPeerId, hiddenMid)).toBe(false);
 
         const clearMid = requestedMid + 3;
         const cleared = manager.reloadMessage(channelPeerId, clearMid);
