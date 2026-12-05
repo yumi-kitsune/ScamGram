@@ -17,7 +17,7 @@ vi.mock('@lib/rootScope', () => ({default: root}));
 vi.mock('@lib/accounts/bindManagersToAccount', () => ({
   bindManagersToSession() {
     const account = getAccountSession().accountNumber;
-    return {appStateManager: {updateScamGramOverwatch: async(action: OverwatchAction) => {
+    return {scamGramOverwatch: {update: async(action: OverwatchAction) => {
       const state = nextOverwatchState(accounts.get(account) ?? emptyOverwatch, action);
       accounts.set(account, state);
       return state;

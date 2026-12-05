@@ -65,6 +65,7 @@ import AppAccountManager from '@appManagers/appAccountManager';
 import {AiTonesManager} from '@lib/appManagers/aiTonesManager';
 import AppWalletManager from '@appManagers/appWalletManager';
 import {watchScamContacts} from '@lib/scamGram/firstContact';
+import {createOverwatchManager} from '@lib/scamGram/overwatchState';
 
 export default function createManagers(
   appStoragesManager: AppStoragesManager,
@@ -112,6 +113,7 @@ export default function createManagers(
     timeManager: new TimeManager,
     appStoragesManager: appStoragesManager,
     appStateManager: stateManager,
+    scamGramOverwatch: createOverwatchManager(stateManager, accountNumber),
     appWebDocsManager: new AppWebDocsManager,
     appPaymentsManager: new AppPaymentsManager,
     appAttachMenuBotsManager: new AppAttachMenuBotsManager,

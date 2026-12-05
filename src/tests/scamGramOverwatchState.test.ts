@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from 'vitest';
 import type AppStateManager from '@appManagers/appStateManager';
-import {emptyOverwatch, nextOverwatchState, updateOverwatchState, type OverwatchAlert} from '@lib/scamGram/overwatchState';
+import {createOverwatchManager, emptyOverwatch, nextOverwatchState, type OverwatchAlert} from '@lib/scamGram/overwatchState';
 
 const enabled = {...emptyOverwatch, since: 50_000};
 const message: OverwatchAlert = {peerId: -8, userId: 7, mid: 12, kind: 'message', topicId: 32, date: 51};
@@ -47,10 +47,12 @@ describe('Overwatch account queue', () => {
       pushToState: async(_key: string, state: typeof stored) => { stored = state; }
     }) as unknown as AppStateManager;
     try {
-      await Promise.all([updateOverwatchState(manager(), 1, enqueue(message)), updateOverwatchState(manager(), 1, enqueue(join))]);
+      const firstWorker = createOverwatchManager(manager(), 1);
+      const secondWorker = createOverwatchManager(manager(), 1);
+      await Promise.all([firstWorker.update(enqueue(message)), secondWorker.update(enqueue(join))]);
       expect(stored.pending).toEqual([message, join]);
-      await updateOverwatchState(manager(), 1, finish(message));
-      expect((await updateOverwatchState(manager(), 1, enqueue(message))).pending).toEqual([join]);
+      await firstWorker.update(finish(message));
+      expect((await secondWorker.update(enqueue(message))).pending).toEqual([join]);
       expect(request.mock.calls.every(([key]) => key === 'scamgram-overwatch-store-1')).toBe(true);
     } finally {
       if(previous) Object.defineProperty(navigator, 'locks', previous);

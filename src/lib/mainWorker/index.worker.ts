@@ -6,6 +6,7 @@ import cryptoWorker from '@lib/crypto/cryptoMessagePort';
 import {setEnvironment} from '@environment/utils';
 import transportController from '@lib/mtproto/transports/controller';
 import MTProtoMessagePort from '@lib/mainWorker/mainMessagePort';
+import registerWorkerListeners from '@lib/scamGram/registerWorkerListeners';
 import appManagersManager from '@appManagers/appManagersManager';
 import listenMessagePort from '@helpers/listenMessagePort';
 import {logger} from '@lib/logger';
@@ -35,10 +36,7 @@ import {announcePasscodeChange, isReloadForThisBuild, listenPasscodeChangesElsew
 import objectUrlRegistry from '@lib/mainWorker/objectUrlRegistry';
 import SharedObjectUrlCache, {getSharedObjectURLCacheStats, resetSharedObjectURLCaches} from '@lib/mainWorker/sharedObjectUrlCache';
 import TabIntervals from '@lib/mainWorker/tabIntervals';
-import {loadRuntimeApiCredentials, usePersonalApiCredentials} from '@lib/scamGram/runtimeApiCredentials';
 
-
-usePersonalApiCredentials();
 
 const log = logger('MTPROTO');
 // let haveState = false;
@@ -69,7 +67,7 @@ const singleManagers = {
   [pushSingleManager.name]: pushSingleManager
 };
 
-port.addMultipleEventsListeners({
+registerWorkerListeners(port, {
   environment: (environment) => {
     setEnvironment(environment);
 
@@ -163,14 +161,7 @@ port.addMultipleEventsListeners({
 
   setLogBufferEnabled: (enabled) => setLogBufferEnabled(enabled),
 
-  state: async({state, resetStorages, pushedKeys, newVersion, oldVersion, userId, accountNumber, common}) => {
-    // Managers wait for this account's state before opening a session. A tab rejoining an existing
-    // SharedWorker may have corrected the credentials since its networkers last sent initConnection.
-    if(await loadRuntimeApiCredentials() && appManagersManager.areManagersCreated) {
-      callbackify(appManagersManager.getManagersByAccount(), (accounts) => {
-        Object.values(accounts).forEach(({networkerFactory}) => networkerFactory.unsetConnectionInited());
-      });
-    }
+  state: ({state, resetStorages, pushedKeys, newVersion, oldVersion, userId, accountNumber, common}) => {
     // if(haveState) {
     //   return;
     // }

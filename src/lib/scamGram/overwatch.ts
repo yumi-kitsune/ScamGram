@@ -49,7 +49,7 @@ function present(watch: AccountWatch) {
 
 async function apply(watch: AccountWatch, action: OverwatchAction) {
   if(!current(watch)) return;
-  const state = await watch.managers.appStateManager.updateScamGramOverwatch(action);
+  const state = await watch.managers.scamGramOverwatch.update(action);
   if(!current(watch) || state.revision <= (watch.state?.revision ?? -1)) return;
   if(watch.state?.since !== state.since || !sameOverwatchAlert(state.pending[0], watch.state?.pending[0])) {
     watch.busy = false;

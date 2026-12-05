@@ -49,7 +49,7 @@ export function nextOverwatchState(state: OverwatchState, action: OverwatchActio
 
 // Keep the queue in Web K's normal account storage, including when a passcode protects it.
 // Dedicated workers may overlap, so read the persisted value inside the same lock as the write.
-export function updateOverwatchState(manager: AppStateManager, account: ActiveAccountNumber, action: OverwatchAction): Promise<OverwatchState> {
+function updateOverwatchState(manager: AppStateManager, account: ActiveAccountNumber, action: OverwatchAction): Promise<OverwatchState> {
   const apply = async(state: OverwatchState = emptyOverwatch) => {
     const next = nextOverwatchState(state, action);
     if(next !== state) await manager.pushToState('scamGramOverwatch', next);
@@ -64,4 +64,8 @@ export function updateOverwatchState(manager: AppStateManager, account: ActiveAc
     });
   }
   return manager.getState().then((state) => apply(state.scamGramOverwatch));
+}
+
+export function createOverwatchManager(manager: AppStateManager, account: ActiveAccountNumber) {
+  return {update: (action: OverwatchAction) => updateOverwatchState(manager, account, action)};
 }

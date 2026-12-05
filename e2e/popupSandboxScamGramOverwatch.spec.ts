@@ -82,7 +82,7 @@ test('a missing Overwatch trigger stays queued until dismissed, while a lookup f
     let attempts = 0;
     const mocks = getMockManagers();
     mocks.override({
-      appStateManager: {updateScamGramOverwatch: (action: OverwatchAction) => state = nextOverwatchState(state, action)},
+      scamGramOverwatch: {update: (action: OverwatchAction) => state = nextOverwatchState(state, action)},
       appMessagesManager: {
         // Both a failed fetch and a confirmed deletion can return no message.
         reloadMessage: (): undefined => { ++attempts; return undefined; },
@@ -137,8 +137,8 @@ test('Overwatch settings control incoming alerts and reset handled pairs', async
       window.e2eImport('/src/helpers/middleware.ts')
     ]);
     let state = emptyOverwatch;
-    getMockManagers().override({appStateManager: {
-      updateScamGramOverwatch: (action: OverwatchAction) => state = nextOverwatchState(state, action)
+    getMockManagers().override({scamGramOverwatch: {
+      update: (action: OverwatchAction) => state = nextOverwatchState(state, action)
     }});
     const restore = useMockManagers();
     const stop = startOverwatch();
