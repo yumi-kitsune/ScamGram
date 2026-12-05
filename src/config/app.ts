@@ -35,7 +35,7 @@ const App = {
 
 // * Version shown in the main menu and under Settings
 export function getAppVersionText() {
-  return `ScamGram ${App.version} (${App.build})`;
+  return `ScamGram ${App.versionFull}`;
 }
 
 if(App.isMainDomain) { // use Webogram credentials then

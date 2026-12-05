@@ -10,7 +10,7 @@
     "serve": "pnpm run build && node server.js --dist",
     "build": "pnpm test --run && pnpm run typecheck && pnpm run build:bundle",
     "build:bundle": "pnpm run generate-changelog && vite build && pnpm run check-bundle",
-    "build:static": "pnpm run build:bundle && node scripts/package-static-site.mjs",
+    "build:static": "node scripts/package-static-site.mjs --build",
     "check-bundle": "node scripts/check-bundle-mangling.mjs dist",
     "test": "vitest",
     "test:a11y": "playwright test --config playwright.a11y.config.ts",

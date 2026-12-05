@@ -43,6 +43,8 @@ ScamGram fetches @ScamTracking's index directly from Countersign on startup and 
 
 Select **GitHub Actions** as the publishing source in the repository’s **Settings → Pages**. Each push to `master` runs the ScamGram tests and project typecheck, builds the static client, and deploys `tmp/static-site/tweb/` to Pages. Each visitor supplies their own Telegram API credentials in the browser. [Deployment workflow](.github/workflows/scamgram-pages.yml)
 
+Settings shows the upstream version and the first 12 characters of the published ScamGram commit. An open, signed-in tab checks for a new release every 30 minutes. Select **Update** to load it with your saved API credentials.
+
 #### Upstream updates
 
 GitHub Actions checks `morethanwords/tweb` daily at 09:23 UTC. It tests a merge of upstream `master` with ScamGram and publishes it after the checks pass. A conflict or failed check pauses automatic updates and keeps the last working site available.
