@@ -31,10 +31,11 @@ const shownSticker = (page: Page, key: keyof Stickers) => page.evaluate(async(ke
 
 // * the page's worker has taken the state the page read for it, and written what it writes of it as it starts: its
 // * managers answer once they have
-const workerHasState = (page: Page) => page.evaluate(async() => {
+const workerHasState = (page: Page) => expect.poll(() => page.evaluate(async() => {
   const {default: rootScope} = await (window as any).e2eImport('/src/lib/rootScope.ts');
-  await rootScope.managers.appStateManager.getState();
-});
+  // The test can reach the worker before the page has installed its manager proxy.
+  return !!(await rootScope.managers?.appStateManager.getState());
+}), {timeout: 30_000}).toBe(true);
 
 // * the first tab's worker has started and written the settings, before the second tab opens
 const firstStarted = async([first]: Page[]) => {

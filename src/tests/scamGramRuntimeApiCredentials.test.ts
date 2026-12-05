@@ -10,10 +10,10 @@ import {loadRuntimeApiCredentials, usePersonalApiCredentials} from '@lib/scamGra
 vi.mock('@lib/scamGram/apiCredentials', () => ({readApiCredentials: vi.fn()}));
 vi.mock('@environment/utils', () => ({getEnvironment: () => ({USER_AGENT: 'fixture'})}));
 
-const worker = vi.hoisted(() => ({resolveState: vi.fn(), resetConnection: vi.fn()}));
+const worker = vi.hoisted(() => ({resolveState: vi.fn(), resetConnection: vi.fn(), pushToState: vi.fn()}));
 vi.mock('@appManagers/appManagersManager', () => ({default: {
   start: () => {},
-  stateManagersByAccount: {1: {resetStoragesPromise: {resolve: worker.resolveState}}},
+  stateManagersByAccount: {1: {resetStoragesPromise: {resolve: worker.resolveState}, pushToState: worker.pushToState}},
   areManagersCreated: true,
   getManagersByAccount: () => ({1: {networkerFactory: {unsetConnectionInited: worker.resetConnection}}})
 }}));
@@ -73,10 +73,12 @@ describe('ScamGram personal API credentials in the MTProto runtime', () => {
     vi.mocked(readApiCredentials).mockResolvedValue(undefined);
     await import('@lib/mainWorker/index.worker');
     const port = MTProtoMessagePort.getNonMasterInstance();
+    const settingsChange = {keys: ['theme']};
     const deliverState = () => Promise.all(port.dispatchResultableEvent('state', {
       accountNumber: 1,
       state: STATE_INIT,
       common: COMMON_STATE_INIT,
+      settingsChange,
       resetStorages: new Map(),
       pushedKeys: new Set(),
       newVersion: undefined,
@@ -90,6 +92,9 @@ describe('ScamGram personal API credentials in the MTProto runtime', () => {
     vi.mocked(readApiCredentials).mockResolvedValue({id: 45003, hash: 'c'.repeat(32)});
     await deliverState();
     expect(worker.resolveState).toHaveBeenCalledOnce();
+    await worker.resolveState.mock.lastCall[0].callback();
+    const settingsWrite = worker.pushToState.mock.calls.find(([key]) => key === 'settings');
+    expect(settingsWrite?.[4]).toBe(settingsChange);
     expect(worker.resetConnection).not.toHaveBeenCalled();
 
     vi.mocked(readApiCredentials).mockResolvedValue({id: 45004, hash: 'd'.repeat(32)});

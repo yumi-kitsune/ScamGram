@@ -4,6 +4,8 @@ import {preparePopupSandbox} from './popupSandbox.helpers';
 
 test('address a synthetic join event and edit its linked reply without sending', async({page}) => {
   await preparePopupSandbox(page);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
   const state = await page.evaluateHandle(async() => {
     const [{default: ChatInput}, {default: Chat}, {hotReloadGuard}, {getMockManagers}, fixtures, {addressOverwatchAlert}] = await Promise.all([
       window.e2eImport('/src/components/chat/input.ts'), window.e2eImport('/src/components/chat/chat.ts'),
@@ -16,8 +18,11 @@ test('address a synthetic join event and edit its linked reply without sending',
       peerId: target.peerId, peer_id: {_: 'peerChannel', channel_id: fixtures.MEGAGROUP_ID}, id: 64, mid: target.mid, date: 1,
       action: {_: 'messageActionChatAddUser', users: [fixtures.CONTACT_USER_ID]}};
     let sends = 0;
-    mocks.override({appMessagesManager: {reloadMessage: () => message, sendText: () => ++sends},
-      appDraftsManager: {getDraft: (): undefined => undefined}});
+    mocks.override({
+      appMessagesManager: {reloadMessage: () => message, sendText: () => ++sends},
+      appDraftsManager: {getDraft: (): undefined => undefined},
+      appEmojiManager: {prepareAndSearchEmojis: (): never[] => []}
+    });
     const im = Object.create(hotReloadGuard.appImManager);
     const chat = new Chat(im, mocks.managers, true, {sharedMedia: true});
     Object.defineProperty(im, 'chat', {value: chat});
@@ -26,7 +31,8 @@ test('address a synthetic join event and edit its linked reply without sending',
     chat.peerId = target.peerId;
     chat.threadId = target.threadId;
     chat.historyStorage = {};
-    chat.bubbles = {canForward: () => false, getMiddleware: chat.middlewareHelper.get.bind(chat.middlewareHelper), scrollable: {isScrolledToEnd: false}};
+    chat.bubbles = {canForward: () => false, getMiddleware: chat.middlewareHelper.get.bind(chat.middlewareHelper),
+      scrollable: {isScrolledToEnd: false, loadedAll: {bottom: false}}};
     chat.canSend = () => true;
     const input = chat.input = new ChatInput(chat, im, mocks.managers, 'chat-input');
     input.construct();
@@ -55,4 +61,5 @@ test('address a synthetic join event and edit its linked reply without sending',
   expect(draft.pFlags.no_webpage).toBe(true);
   expect(draft.entities).toContainEqual({_: 'messageEntityTextUrl', offset: 23, length: 14, url: 'https://t.me/scamtrackinglist/732'});
   expect(await state.evaluate((s) => s.sends)).toBe(0);
+  expect(errors).toEqual([]);
 });

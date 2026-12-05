@@ -1,5 +1,5 @@
 name: Check the ScamGram static release
-description: Install locked dependencies, run the fork's tests, typecheck and build the Pages artifact.
+description: Test ScamGram, member pagination and cross-tab settings, typecheck and build the Pages artifact.
 inputs:
   cache:
     description: Cache pnpm dependencies for the published branch
@@ -17,6 +17,12 @@ runs:
     - shell: bash
       run: |
         pnpm install --frozen-lockfile
-        pnpm exec vitest run --mode production scamGram
+        pnpm exec vitest run --mode production scamGram \
+          src/tests/searchSuperMembersPager.test.ts \
+          src/tests/settingsWrittenByKey.test.ts \
+          src/tests/loadStateSettingsChange.test.ts \
+          src/tests/apiManagerProxySettingsUpdates.test.ts
+        pnpm exec playwright install --with-deps --only-shell chromium
+        pnpm exec playwright test e2e/siteSettingsWorkers.spec.ts --project chromium
         pnpm run typecheck
         pnpm run build:static
