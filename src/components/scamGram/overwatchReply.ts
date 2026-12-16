@@ -45,7 +45,7 @@ export async function addressOverwatchAlert({peerId, mid, threadId, topicId}: Ta
     if(!inChat() || input.replyToMsgId !== mid) return 'unavailable';
     if(!input.isInputEmpty()) return 'draft';
     const prefix = 'Hey, this is a ';
-    const label = 'listed scammer';
+    const label = 'known scammer';
     const url = getScamTopicUrl(topicId);
     // Keep the reply visible in the composer. The link to the listing stays in the text.
     input.suppressWebPagePreview(url);

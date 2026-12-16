@@ -12,7 +12,7 @@ Open a group’s profile, choose **Members**, and turn on **Scan mode** to check
 
 When a scan finds flagged accounts, ScamGram tries to copy a report you can paste into a message to the group admin. Each entry includes the account’s Telegram ID and its @ScamTracking topic link when available. **View report** shows the text, and **Copy report** copies it again. If a mobile browser blocks clipboard access, select the text and use the device’s Copy command.
 
-Turn on **Settings → Privacy and Security → Overwatch mode** to watch incoming group messages and joins for this account while ScamGram is running. **Address** opens the triggering message or join and prepares the editable reply “Hey, this is a listed scammer” with a link on “listed scammer” to the account’s @ScamTracking topic. You choose whether to send it. **Dismiss** moves to the next alert. Handled chat–account pairs stay quiet until you choose **Reset handled alerts**. Pending alerts survive reloads and pause while Overwatch is off.
+Turn on **Settings → Privacy and Security → Overwatch mode** to watch incoming group messages and joins for this account while ScamGram is running. **Address** opens the triggering message or join and prepares the editable reply “Hey, this is a known scammer” with a link on “known scammer” to the account’s @ScamTracking topic. You choose whether to send it. **Dismiss** moves to the next alert. Handled chat–account pairs stay quiet until you choose **Reset handled alerts**. Pending alerts survive reloads and pause while Overwatch is off.
 
 
 ### Developing

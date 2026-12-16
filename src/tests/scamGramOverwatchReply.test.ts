@@ -46,8 +46,8 @@ describe('addressing an Overwatch alert', () => {
     expect(managers.appMessagesManager.reloadMessage).toHaveBeenCalledWith(target.peerId, target.mid);
     expect(input.initMessageReply).toHaveBeenCalledWith({replyToMsgId: target.mid}, false, message);
     const url = 'https://t.me/scamtrackinglist/643';
-    expect(input.setInputValue).toHaveBeenCalledWith({text: 'Hey, this is a listed scammer',
-      entities: [{_: 'messageEntityTextUrl', url, offset: 15, length: 14}]});
+    expect(input.setInputValue).toHaveBeenCalledWith({text: 'Hey, this is a known scammer',
+      entities: [{_: 'messageEntityTextUrl', url, offset: 15, length: 13}]});
     expect(input.suppressWebPagePreview).toHaveBeenCalledWith(url);
   });
 
