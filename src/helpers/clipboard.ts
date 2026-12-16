@@ -69,7 +69,9 @@ function fallbackCopyTextToClipboard(
   textArea.select();
 
   try {
-    document.execCommand('copy');
+    if(!document.execCommand('copy') && options?.rethrow) {
+      throw new Error('Copy command failed');
+    }
     appWindow.getSelection().removeAllRanges();
   } catch(err) {
     console.error('unable to copy', err);
@@ -86,7 +88,7 @@ export async function copyTextToClipboard(text: string, html?: string, options?:
   const appWindow = getAppWindow();
   const BlobConstructor = (appWindow as any).Blob as typeof Blob;
   if(!appWindow.navigator.clipboard) {
-    fallbackCopyTextToClipboard(text, undefined, options, appWindow);
+    fallbackCopyTextToClipboard(text, html, options, appWindow);
     return;
   }
 

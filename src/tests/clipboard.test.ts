@@ -51,4 +51,28 @@ describe('clipboard items', () => {
     expect(item.items['text/html']).toBeInstanceOf(Blob);
     expect((item.items['text/html'] as Blob).type).toBe('text/html');
   });
+
+  it('keeps both formats without the Clipboard API and reports a refused copy', async() => {
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: undefined});
+    const setData = vi.fn();
+    const command = vi.fn(() => {
+      const event = new Event('copy', {cancelable: true});
+      Object.defineProperty(event, 'clipboardData', {value: {setData}});
+      document.activeElement.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    const original = document.execCommand;
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    document.execCommand = command;
+    try {
+      await copyTextToClipboard('Text', '<b>Text</b>', {rethrow: true});
+      expect(setData).toHaveBeenCalledWith('text/plain', 'Text');
+      expect(setData).toHaveBeenCalledWith('text/html', '<b>Text</b>');
+      command.mockReturnValueOnce(false);
+      await expect(copyTextToClipboard('Text', undefined, {rethrow: true})).rejects.toThrow('Copy command failed');
+    } finally {
+      document.execCommand = original;
+      error.mockRestore();
+    }
+  });
 });

@@ -47,6 +47,7 @@ import ListenerSetter from '@helpers/listenerSetter';
 import {resolveFirst} from '@solid-primitives/refs';
 import differenceInYears from '@helpers/date/differenceInYears';
 import prepareTextWithEntitiesForCopying from '@helpers/prepareTextWithEntitiesForCopying';
+import {formatProfileIdentity} from '@lib/scamGram/profileIdentity';
 import generateVerifiedIcon from '@components/generateVerifiedIcon';
 import {IconTsx} from './iconTsx';
 import {StoriesSegments} from '@components/avatarNew';
@@ -1017,9 +1018,9 @@ PeerProfile.ContactNote = () => {
 
 PeerProfile.PeerId = () => {
   const context = useContext(PeerProfileContext);
-  const {i18n} = useHotReloadGuard();
+  const {i18n, toastNew} = useHotReloadGuard();
   const peerId = createMemo(() => {
-    if(!appSettings.showPeerIds || !context.canBeDetailed() || context.isTopic) {
+    if(!context.canBeDetailed() || context.isTopic) {
       return;
     }
 
@@ -1027,6 +1028,7 @@ PeerProfile.PeerId = () => {
   });
 
   const dcId = createMemo(() => {
+    if(!appSettings.showPeerIds) return;
     const photo = getPeerPhoto(context.peer as User | Chat);
     if(photo?._ === 'userProfilePhoto' && photo.pFlags.personal) {
       return ((context.fullPeer as UserFull.userFull)?.profile_photo as Photo.photo)?.dc_id;
@@ -1035,24 +1037,37 @@ PeerProfile.PeerId = () => {
     return photo?.dc_id;
   });
 
-  const onClick = () => copyPeerId(peerId());
+  const onClick = async() => {
+    const identity = formatProfileIdentity(context.peer as User | Chat);
+    if(!identity) return copyPeerId(peerId());
+
+    const {text, html} = prepareTextWithEntitiesForCopying(identity);
+    try {
+      await copyTextToClipboard(text, html, {rethrow: true});
+      toastNew({langPackKey: 'TextCopied'});
+    } catch{
+      toastNew({langPackKey: 'TextCopyFailed'});
+    }
+  };
 
   return (
     <Show when={peerId()}>
+      {/* Mobile WebKit needs a focusable target to deliver the delegated click after a tap. */}
       <Row
         clickable={onClick}
+        tabIndex={Modes.a11y ? undefined : -1}
         contextMenu={{
           buttons: [{
             icon: 'copy',
             text: 'Text.CopyLabel_Id',
-            onClick
+            onClick: () => copyPeerId(peerId())
           }]
         }}
       >
         <Row.Icon icon="tag_alt_filled" text="ID" />
         <Row.Title><span dir="ltr">{peerId()}</span></Row.Title>
         <Row.Subtitle subtitleRight={dcId() && i18n('PeerInfo.DataCenter', [dcId()])}>
-          {i18n('PeerInfo.Id')}
+          {i18n(context.peerId.isUser() ? 'ScamGram.CopyIdMention' : 'ScamGram.CopyIdName')}
         </Row.Subtitle>
       </Row>
     </Show>

@@ -403,8 +403,8 @@ const ExperimentalTab = () => {
 
       <Section name="Experimental.Interface">
         <LiveToggle
-          title="Experimental.ShowPeerIds"
-          subtitle="Experimental.ShowPeerIds.Subtitle"
+          title="ScamGram.ShowDataCenters"
+          subtitle="ScamGram.ShowDataCenters.Subtitle"
           checked={appSettings.showPeerIds}
           onChange={(checked) => setAppSettings('showPeerIds', checked)}
         />
