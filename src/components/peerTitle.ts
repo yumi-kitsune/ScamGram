@@ -29,7 +29,6 @@ export type PeerTitleOptions = {
   limitSymbols?: number,
   withIcons?: boolean,
   withPremiumIcon?: boolean,
-  /** with `withIcons`: no emoji status or premium star, whatever the middleware */
   noPremiumIcon?: boolean,
   clickableEmojiStatus?: boolean,
   threadId?: number,
@@ -37,12 +36,7 @@ export type PeerTitleOptions = {
   iconsColor?: string,
   asAllChats?: AsAllChatsType,
   wrapOptions?: WrapSomethingOptions,
-  /**
-   * A name that opens its peer on click (a sender's in a message): an `<a href="#<peerId>">`, as a
-   * mention of the peer in a message is — the route opens the peer. Read once, by the constructor.
-   */
   link?: boolean,
-  /** The account the peer is of, when the tab may show another one meanwhile (a call's). */
   accountNumber?: ActiveAccountNumber
 };
 
@@ -77,7 +71,6 @@ hotListen(import.meta.hot, rootScope, 'botforum_pending_topic_created', ({peerId
 export default class PeerTitle {
   public element: HTMLElement;
   public options: PeerTitleOptions;
-  /** the first render, started by the constructor */
   public ready: Promise<void>;
   private hasInner: boolean;
 
@@ -86,11 +79,9 @@ export default class PeerTitle {
     this.element.classList.add('peer-title');
     setDirection(this.element);
     if(options?.link) {
-      // * a stop of its own only for the keyboard layer, and not dragged off as a link: a name
       if(!Modes.a11y) this.element.tabIndex = -1;
       this.element.draggable = false;
-      // * whoever shows the name opens the peer (onBubblesClick — on mousedown on a touch device, so
-      // * the click comes after): only a Ctrl or Cmd click follows the href, into a new tab
+      // whoever shows the name opens the peer (onBubblesClick; on a touch device on mousedown, the click comes after): only a Ctrl or Cmd click follows the href
       this.element.addEventListener('click', (e) => {
         if(!e.ctrlKey && !e.metaKey) {
           e.preventDefault();
@@ -101,8 +92,7 @@ export default class PeerTitle {
     this.options = {};
 
     if(options) {
-      // * settles whatever the render comes to: a bubble's render waits for it with the rest of its
-      // * loads, and a rejection would end that wait for all of them at once
+      // settles whatever the render comes to: a rejection would end the bubble render's wait for all its loads at once
       this.ready = this.update(options).catch((err) => {
         console.error('peer title render failed', err);
       });
@@ -171,7 +161,7 @@ export default class PeerTitle {
 
       const fragment = document.createDocumentFragment();
       const emojiText = document.createElement('span');
-      /* !IS_EMOJI_SUPPORTED && */ emojiText.classList.add('emoji-topic-icon');
+      emojiText.classList.add('emoji-topic-icon');
       emojiText.append(wrapEmojiText('💬'));
       fragment.append(emojiText, inner);
 
@@ -199,7 +189,6 @@ export default class PeerTitle {
           managers.appPeersManager.isMonoforum(peerId)
         ]);
 
-        // * fix monoforum
         if(isMonoforum) {
           peerId = threadId;
           threadId = undefined;
@@ -276,10 +265,6 @@ export default class PeerTitle {
   }
 }
 
-/**
- * A `PeerTitle` built during a render: the render waits for its `ready` (`loadPromises`), so what it is drawn
- * into is laid out with the name already in it
- */
 export function createPeerTitleElement(options: PeerTitleOptions, loadPromises?: Promise<any>[]) {
   const peerTitle = new PeerTitle(options);
   loadPromises?.push(peerTitle.ready);

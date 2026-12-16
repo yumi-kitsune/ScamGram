@@ -31,7 +31,7 @@ test('address a synthetic join event and edit its linked reply without sending',
     chat.peerId = target.peerId;
     chat.threadId = target.threadId;
     chat.historyStorage = {};
-    chat.bubbles = {canForward: () => false, getMiddleware: chat.middlewareHelper.get.bind(chat.middlewareHelper),
+    chat.bubbles = {canForward: () => false, followChatPadding: () => 0, getMiddleware: chat.middlewareHelper.get.bind(chat.middlewareHelper),
       scrollable: {isScrolledToEnd: false, loadedAll: {bottom: false}}};
     chat.canSend = () => true;
     const input = chat.input = new ChatInput(chat, im, mocks.managers, 'chat-input');

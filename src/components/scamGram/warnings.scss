@@ -7,7 +7,8 @@
     --message-background-color: var(--scamgram-background);
   }
 
-  // A sticker normally has a transparent background; give it the same warning as a text message.
+  // These layouts paint the content transparent even when the message color is set.
+  :is(.is-bubbleless, .is-bubbleless-standalone) &.is-in .bubble-content,
   &.just-media .bubble-content {
     background-color: var(--scamgram-background) !important;
   }

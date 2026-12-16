@@ -36,8 +36,11 @@ test('the portal opens in another tab and the setup works with a keyboard', asyn
   const external = await isolateNetwork(context, baseURL);
   await page.addInitScript(() => {
     for(const name of ['Worker', 'SharedWorker'] as const) {
-      if(!window[name]) continue;
-      Object.defineProperty(window, name, {value: function() {
+      const NativeWorker = window[name];
+      if(!NativeWorker) continue;
+      Object.defineProperty(window, name, {value: function(url: string | URL, options?: WorkerOptions) {
+        // The browser support check probes module workers with an invalid URL that cannot start a worker.
+        if(!URL.canParse(url, document.baseURI)) return new NativeWorker(url, options);
         document.documentElement.dataset.unexpectedWorker = name;
         throw new Error('A worker started before credential setup');
       }});

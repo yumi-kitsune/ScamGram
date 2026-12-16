@@ -57,11 +57,12 @@ describe('addressing an Overwatch alert', () => {
     expect(im.chat.setMessageId).toHaveBeenCalledWith({lastMsgId: target.mid});
   });
 
-  it.each(['field', 'restoring', 'editing'])('keeps an existing %s draft intact', async(where) => {
+  it.each(['field', 'restoring', 'editing', 'dictating'])('leaves the composer untouched while busy (%s)', async(where) => {
     const {input, managers} = im.chat;
     if(where === 'field') input.getCurrentInputAsDraft.mockReturnValue({message: 'Keep me'});
     if(where === 'restoring') managers.appDraftsManager.getDraft.mockResolvedValue({rich_message: {}});
     if(where === 'editing') Object.assign(input, {helperType: 'edit'});
+    if(where === 'dictating') Object.assign(input, {recordingOrDictating: true});
     expect(await open()).toBe('draft');
     expect(input.initMessageReply).not.toHaveBeenCalled();
     expect(input.setInputValue).not.toHaveBeenCalled();

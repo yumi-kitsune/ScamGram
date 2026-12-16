@@ -10,12 +10,18 @@ import {loadRuntimeApiCredentials, usePersonalApiCredentials} from '@lib/scamGra
 vi.mock('@lib/scamGram/apiCredentials', () => ({readApiCredentials: vi.fn()}));
 vi.mock('@environment/utils', () => ({getEnvironment: () => ({USER_AGENT: 'fixture'})}));
 
-const worker = vi.hoisted(() => ({resolveState: vi.fn(), resetConnection: vi.fn(), pushToState: vi.fn()}));
+const worker = vi.hoisted(() => ({
+  setAccountState: vi.fn(),
+  setSharedSettings: vi.fn(),
+  resetConnection: vi.fn(),
+  pushToState: vi.fn()
+}));
 vi.mock('@appManagers/appManagersManager', () => ({default: {
   start: () => {},
-  stateManagersByAccount: {1: {resetStoragesPromise: {resolve: worker.resolveState}, pushToState: worker.pushToState}},
-  areManagersCreated: true,
-  getManagersByAccount: () => ({1: {networkerFactory: {unsetConnectionInited: worker.resetConnection}}})
+  stateManagersByAccount: {1: {pushToState: worker.pushToState}},
+  setAccountState: worker.setAccountState,
+  setSharedSettings: worker.setSharedSettings,
+  forEachMadeAccount: vi.fn((visit) => visit({networkerFactory: {unsetConnectionInited: worker.resetConnection}}))
 }}));
 vi.mock('@lib/mainWorker/useAutoLock', () => ({useAutoLock: () => ({})}));
 
@@ -87,14 +93,15 @@ describe('ScamGram personal API credentials in the MTProto runtime', () => {
     }));
     await expect(deliverState()).rejects.toThrow('Set up your Telegram API credentials');
     expect(() => App.hash).toThrow();
-    expect(worker.resolveState).not.toHaveBeenCalled();
+    expect(worker.setAccountState).not.toHaveBeenCalled();
+    expect(worker.setSharedSettings).not.toHaveBeenCalled();
 
     vi.mocked(readApiCredentials).mockResolvedValue({id: 45003, hash: 'c'.repeat(32)});
     await deliverState();
-    expect(worker.resolveState).toHaveBeenCalledOnce();
-    await worker.resolveState.mock.lastCall[0].callback();
-    const settingsWrite = worker.pushToState.mock.calls.find(([key]) => key === 'settings');
-    expect(settingsWrite?.[4]).toBe(settingsChange);
+    expect(worker.setSharedSettings).toHaveBeenCalledWith(COMMON_STATE_INIT, settingsChange);
+    expect(worker.setAccountState).toHaveBeenCalledOnce();
+    await worker.setAccountState.mock.lastCall[2].callback();
+    expect(worker.pushToState).toHaveBeenCalledWith('scamGramOverwatch', STATE_INIT.scamGramOverwatch, true, true);
     expect(worker.resetConnection).not.toHaveBeenCalled();
 
     vi.mocked(readApiCredentials).mockResolvedValue({id: 45004, hash: 'd'.repeat(32)});

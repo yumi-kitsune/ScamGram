@@ -36,7 +36,7 @@ export async function addressOverwatchAlert({peerId, mid, threadId, topicId}: Ta
     const input = chat.input;
     if(!input?.messageInput || !input.canSendPlain()) return 'unavailable';
     // A saved draft can still be restoring into the field when an unopened chat first becomes visible.
-    if(savedDraft || input.getCurrentInputAsDraft() || input.helperType || input.forwarding || input.recording || input.suggestedPost) {
+    if(savedDraft || input.getCurrentInputAsDraft() || input.helperType || input.forwarding || input.recordingOrDictating || input.suggestedPost) {
       return 'draft';
     }
 
