@@ -207,7 +207,6 @@ const ExperimentalTab = () => {
     !logs() &&
     !rtl() &&
     !memoryWatch() &&
-    !appSettings.showPeerIds &&
     bubbleMode();
 
   const resetAll = () => {
@@ -215,7 +214,6 @@ const ExperimentalTab = () => {
     if(logs()) onLogsChange(false);
     if(rtl()) onRtlChange(false);
     if(memoryWatch()) onMemoryWatchChange(false);
-    if(appSettings.showPeerIds) setAppSettings('showPeerIds', false);
     if(!bubbleMode()) setAppSettings('bubbleMode', true);
   };
 
@@ -402,12 +400,6 @@ const ExperimentalTab = () => {
       </Section>
 
       <Section name="Experimental.Interface">
-        <LiveToggle
-          title="ScamGram.ShowDataCenters"
-          subtitle="ScamGram.ShowDataCenters.Subtitle"
-          checked={appSettings.showPeerIds}
-          onChange={(checked) => setAppSettings('showPeerIds', checked)}
-        />
         <LiveToggle
           title="Experimental.BubbleMode"
           subtitle="Experimental.BubbleMode.Subtitle"

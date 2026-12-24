@@ -249,7 +249,6 @@ const generated: GeneratedSettingsSearchData = {
     {id: 'AppExperimentalTab:Experimental.Transport.WebSocket', sectionId: 'AppExperimentalTab', kind: 'option', titleLangKey: 'Experimental.Transport.WebSocket'},
     {id: 'AppExperimentalTab:Experimental.WidgetSandbox', sectionId: 'AppExperimentalTab', kind: 'option', titleLangKey: 'Experimental.WidgetSandbox'},
     {id: 'AppExperimentalTab:Experimental.Worker', sectionId: 'AppExperimentalTab', kind: 'row', titleLangKey: 'Experimental.Worker'},
-    {id: 'AppExperimentalTab:ScamGram.ShowDataCenters', sectionId: 'AppExperimentalTab', kind: 'row', titleLangKey: 'ScamGram.ShowDataCenters'},
     {id: 'AppGeneralSettingsTab:AutoNightSystemDefault', sectionId: 'AppGeneralSettingsTab', kind: 'option', titleLangKey: 'AutoNightSystemDefault'},
     {id: 'AppGeneralSettingsTab:ChatBackground', sectionId: 'AppGeneralSettingsTab', kind: 'row', titleLangKey: 'ChatBackground'},
     {id: 'AppGeneralSettingsTab:ColorTheme', sectionId: 'AppGeneralSettingsTab', kind: 'subsection', titleLangKey: 'ColorTheme'},

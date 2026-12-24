@@ -2849,9 +2849,6 @@ const lang = {
   'ScamGram.OpenListing': 'Open scam listing in @scamtrackinglist',
   'ScamGram.CopyIdMention': 'Copy ID and mention',
   'ScamGram.CopyIdName': 'Copy ID and name',
-  'ScamGram.ShowDataCenters': 'Show Data Centers',
-  'ScamGram.ShowDataCenters.Subtitle': 'Show the data center next to the ID in profiles',
-  'ScamGram.ShowDataCenters.SearchKeywords': 'peer ID, DC, profile',
   'ScamGram.ScanMode': 'Scan mode',
   'ScamGram.ChangeApiCredentials': 'Change Telegram API credentials',
   'ScamGram.MembersChecked': {

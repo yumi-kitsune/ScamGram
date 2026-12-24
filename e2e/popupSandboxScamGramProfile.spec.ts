@@ -24,9 +24,17 @@ async function openProfile(page: Page, {kind, id}: {kind: string, id: number}, h
     return writes;
   });
   if(kind === 'channel') await page.evaluate(() => window.popupSandbox.setDirection('rtl'));
+  if(kind === 'user') await page.evaluate(async() => {
+    const {contactUser, photo} = await window.e2eImport('/src/components/popupSandbox/fixtures.ts');
+    const {getMockManagers} = await window.e2eImport('/src/components/popupSandbox/environment.ts');
+    getMockManagers().override({appAvatarsManager: {loadAvatar: () => '/assets/img/camomile.jpg'}});
+    contactUser.photo = {_: 'userProfilePhoto', pFlags: {}, photo_id: photo.id, dc_id: photo.dc_id};
+  });
   expect(await openStory(page, 'peerProfile/' + kind)).toBeNull();
   const row = page.locator('.popup').getByRole('button').filter({hasText: String(id)});
   await expect(row.getByText(String(id), {exact: true})).toHaveAttribute('dir', 'ltr');
+  if(kind === 'user') await expect(row).toContainText('DC 2');
+  else await expect(row).not.toContainText('DC');
   return {row, copies};
 }
 

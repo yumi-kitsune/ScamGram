@@ -8,7 +8,6 @@ import {useChat, usePeer} from '@stores/peers';
 import {BusinessWorkHours, Chat, ChatFull, GeoPoint, GroupCall, HelpTimezonesList, InputGroupCall, Photo, StoryItem, Document, MessageMedia, Timezone, User, UserFull, UserStatus} from '@layer';
 import getAudioTitles from '@appManagers/utils/docs/getAudioTitles';
 import {useFullPeer} from '@stores/fullPeers';
-import {appSettings} from '@stores/appSettings';
 import getPeerPhoto from '@appManagers/utils/peers/getPeerPhoto';
 import {useHotReloadGuard} from '@lib/solidjs/hotReloadGuard';
 import {bindManagersToSession} from '@lib/accounts/bindManagersToAccount';
@@ -1028,7 +1027,6 @@ PeerProfile.PeerId = () => {
   });
 
   const dcId = createMemo(() => {
-    if(!appSettings.showPeerIds) return;
     const photo = getPeerPhoto(context.peer as User | Chat);
     if(photo?._ === 'userProfilePhoto' && photo.pFlags.personal) {
       return ((context.fullPeer as UserFull.userFull)?.profile_photo as Photo.photo)?.dc_id;
@@ -1066,7 +1064,7 @@ PeerProfile.PeerId = () => {
       >
         <Row.Icon icon="tag_alt_filled" text="ID" />
         <Row.Title><span dir="ltr">{peerId()}</span></Row.Title>
-        <Row.Subtitle subtitleRight={dcId() && i18n('PeerInfo.DataCenter', [dcId()])}>
+        <Row.Subtitle subtitleRight={dcId() > 0 && i18n('PeerInfo.DataCenter', [dcId()])}>
           {i18n(context.peerId.isUser() ? 'ScamGram.CopyIdMention' : 'ScamGram.CopyIdName')}
         </Row.Subtitle>
       </Row>

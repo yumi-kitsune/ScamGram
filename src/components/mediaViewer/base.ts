@@ -368,6 +368,7 @@ export default class AppMediaViewerBase<
 
     this.author.date = document.createElement('div');
     this.author.date.classList.add(MEDIA_VIEWER_CLASSNAME + '-date');
+    setDirection(this.author.date);
 
     authorRight.append(this.author.nameEl, this.author.date);
 
@@ -2070,6 +2071,14 @@ export default class AppMediaViewerBase<
     this.live = isLiveStream;
     const setAuthorPromise = noAuthor ? Promise.resolve() : this.setAuthorInfo(fromId, timestamp, liveStreamAccount);
     void setAuthorPromise.catch(() => {});
+
+    // Keep the DC separate from setDateExtra, which can refresh the counter after opening.
+    if(noAuthor) this.author.date.replaceChildren();
+    if(!isLiveStream && media.dc_id > 0) {
+      const dc = i18n('PeerInfo.DataCenter', [media.dc_id]);
+      setDirection(dc);
+      this.author.date.prepend(dc, noAuthor ? '' : ' • ');
+    }
 
     if(this.isFirstOpen) {
       this.isFirstOpen = false;
