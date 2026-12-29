@@ -144,9 +144,15 @@ jobs:
             "$actions/workflows/scamgram-pages.yml/dispatches" -f ref=master --jq .workflow_run_id)
           [[ "$run" =~ ^[0-9]+$ ]]
           echo "Waiting for $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
+          # A freshly dispatched run can return 404 until Actions makes it visible.
+          failures=0
           while true; do
-            result=$(gh api "$actions/runs/$run" --jq '.conclusion // "running"')
-            [[ $result == running ]] || break
+            if result=$(gh api "$actions/runs/$run" --jq '.conclusion // "running"'); then
+              [[ $result == running ]] || break
+              failures=0
+            elif (( ++failures >= 4 )); then
+              exit 1
+            fi
             sleep 15
           done
           [[ $result == success ]]
