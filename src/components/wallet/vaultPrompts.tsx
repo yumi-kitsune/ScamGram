@@ -4,6 +4,7 @@
  * https://github.com/morethanwords/tweb/blob/master/LICENSE
  */
 
+// @refresh skip: an edit is not to ask for the password once more, when the first answer still acts
 import {createSignal, For, Show} from 'solid-js';
 import PopupElement, {createPopup} from '@components/popups/indexTsx';
 import Section from '@components/section';
@@ -42,6 +43,7 @@ function showPasscodePopup(options: {
   secondary?: {langKey: LangPackKey, shown?: () => boolean, onClick: (close: () => void) => void}
 }): Promise<void> {
   const deferred = deferredPromise<void>();
+  const {secondary} = options;
   const [show, setShow] = createSignal(false);
   const fields: PasswordInputField[] = [];
   let done = false;
@@ -104,16 +106,18 @@ function showPasscodePopup(options: {
       </PopupElement.Body>
       <PopupElement.Footer>
         <PopupElement.FooterButton langKey={options.button} color={options.danger ? 'danger' : undefined} callback={submit} />
-        <Show when={options.secondary && (options.secondary.shown?.() ?? true)}>
-          <PopupElement.FooterButton
-            color="secondary"
-            langKey={options.secondary.langKey}
-            callback={() => {
-              options.secondary.onClick(close);
-              return false;
-            }}
-          />
-        </Show>
+        {secondary && (
+          <Show when={secondary.shown?.() ?? true}>
+            <PopupElement.FooterButton
+              color="secondary"
+              langKey={secondary.langKey}
+              callback={() => {
+                secondary.onClick(close);
+                return false;
+              }}
+            />
+          </Show>
+        )}
       </PopupElement.Footer>
     </PopupElement>
   ));
@@ -191,7 +195,7 @@ const unlockThrottleKey = (vault: WalletVault) => 'tweb-wallet-unlock:' + vault.
 
 function readUnlockThrottle(vault: WalletVault): UnlockThrottle {
   const value = readStoredJSON<UnlockThrottle>(unlockThrottleKey(vault));
-  if(Number.isFinite(value?.fails) && Number.isFinite(value?.until)) return value;
+  if(value && Number.isFinite(value.fails) && Number.isFinite(value.until)) return value;
   return {fails: 0, until: 0};
 }
 
@@ -227,7 +231,7 @@ export function showWalletVaultUnlockPopup(vault: WalletVault): Promise<void> {
   const [forgot, setForgot] = createSignal(false);
   const onForgot = async(close: () => void) => {
     const wallet = bindManagersToSession(rootScope.managers).appWalletManager;
-    let description: DocumentFragment;
+    let description: DocumentFragment | undefined;
     try {
       const {readWalletLoss, describeWalletLoss} = await import('@lib/wallet/logoutLoss');
       description = describeWalletLoss('Wallet.Vault.ForgotText', await readWalletLoss(vault.ownerId, () => wallet.getCachedStatus()));

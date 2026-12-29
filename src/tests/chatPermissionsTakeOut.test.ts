@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import '@helpers/peerIdPolyfill';
 import type {Chat, ChatBannedRights, ChannelParticipant} from '@layer';
 import ListenerSetter from '@helpers/listenerSetter';
@@ -6,8 +7,8 @@ import {stubBrowserGlobals} from '@/tests/helpers/browserGlobals';
 import {bannedRights} from '@/tests/helpers/bannedRights';
 import {makeSupergroup} from '@/tests/helpers/supergroup';
 
-const mocks = vi.hoisted(() => ({chat: undefined as Chat.channel}));
-vi.mock('@lib/apiManagerProxy', () => ({default: {getChat: () => mocks.chat, isForum: () => false}}));
+const mocks = vi.hoisted(() => ({chat: undefined as Chat.channel | undefined, forum: false}));
+vi.mock('@lib/apiManagerProxy', () => ({default: {getChat: () => mocks.chat, isForum: () => mocks.forum}}));
 
 let ChatPermissions: typeof import('@components/sidebarRight/tabs/groupPermissions/sharedPermissions')['ChatPermissions'];
 // * the module's graph wants the browser APIs jsdom lacks on import
@@ -17,6 +18,7 @@ beforeAll(async() => {
 }, 60_000);
 
 afterEach(() => {
+  mocks.forum = false;
   document.body.replaceChildren();
 });
 
@@ -28,7 +30,7 @@ function open({defaults = [], member}: {
   defaults?: Flag[],
   member?: Flag[]
 }) {
-  mocks.chat = makeSupergroup({admin: {ban_users: true, change_info: true}, defaultBanned: flagsSet(defaults)});
+  const chat = mocks.chat = makeSupergroup({admin: {ban_users: true, change_info: true}, defaultBanned: flagsSet(defaults)});
 
   const participant = member && {
     _: 'channelParticipantBanned',
@@ -41,12 +43,12 @@ function open({defaults = [], member}: {
 
   const appendTo = document.body.appendChild(document.createElement('div'));
   const permissions = new ChatPermissions({
-    chatId: mocks.chat.id as ChatId,
+    chatId: chat.id as ChatId,
     listenerSetter: new ListenerSetter(),
     appendTo,
     participant,
     forChat: !member
-  }, undefined);
+  }, undefined as any);
 
   return {permissions, appendTo};
 }
@@ -72,7 +74,7 @@ describe('a group\'s permissions, saved', () => {
     const {permissions, appendTo} = open({defaults: ['send_reactions', 'send_polls']});
     const box = (checked: boolean) => Array.from(appendTo.querySelectorAll<HTMLInputElement>('input[type=checkbox]'))
     .find((input) => input.checked === checked);
-    const plain = box(true);
+    const plain = box(true)!;
     plain.checked = false;
     plain.dispatchEvent(new Event('change'));
 
@@ -88,4 +90,11 @@ describe('a group\'s permissions, saved', () => {
     const {permissions} = open({defaults: ['send_messages', 'send_plain']});
     expect(flagsOf(permissions.takeOut())).not.toContain('send_messages');
   });
+});
+
+test('each thing a member may not do in a group with topics has a text of its own', () => {
+  mocks.forum = true;
+  const texts = open({}).permissions.fields.map((field) => field.exceptionText);
+  expect(texts).toContain('UserRestrictionsNoCreateTopics');
+  expect(new Set(texts).size).toBe(texts.length);
 });

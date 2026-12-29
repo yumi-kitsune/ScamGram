@@ -1,3 +1,4 @@
+import isImeKeyEvent from '@helpers/dom/isImeKeyEvent';
 import {CodeInputField} from '@components/codeInputField';
 import {createEffect, createSignal, JSX, onCleanup, onMount, Show} from 'solid-js';
 
@@ -27,7 +28,7 @@ const VARIANT_CLASSES: {[variant in StepVariant]?: string} = {
   tab: styles.onTab
 };
 
-function stickerSize(variant: StepVariant) {
+function stickerSize(variant?: StepVariant) {
   if(variant === 'tab') return 130;
   if(variant !== 'card') return 120;
   return mediaSizes.isMobile ? 100 : 130;
@@ -159,7 +160,7 @@ export function EnterEmailStep(props: {
     onCleanup(focusWhenSettled(inputRef.input));
 
     subscribeOn(inputRef.input)('keydown', (e) => {
-      if(e.key === 'Enter') {
+      if(e.key === 'Enter' && !isImeKeyEvent(e)) {
         e.preventDefault();
         onSubmit();
       }
@@ -167,7 +168,7 @@ export function EnterEmailStep(props: {
   });
 
   return (
-    <div class={classNames(styles.page, VARIANT_CLASSES[props.variant], props.class)}>
+    <div class={classNames(styles.page, props.variant && VARIANT_CLASSES[props.variant], props.class)}>
       <MediaHeader marginBottom={props.variant === 'tab'}>
         <MediaHeader.Sticker name="Mailbox" size={stickerSize(props.variant)} />
         <MediaHeader.Title>
@@ -197,21 +198,23 @@ export function EnterEmailStep(props: {
         <div class={styles.footer}>
           <Animated type="cross-fade">
             <Show
-              when={!error()}
+              when={error()}
               fallback={(
-                <div id={errorDescriptionId} class={styles.error} role="alert">
-                  <I18nTsx key={error()} />
+                <div class={styles.buttonContainer}>
+                  <ButtonTsx
+                    class={classNames(styles.button, 'btn-primary btn-color-primary')}
+                    text="Continue"
+                    disabled={loading()}
+                    onClick={onSubmit}
+                  />
                 </div>
               )}
             >
-              <div class={styles.buttonContainer}>
-                <ButtonTsx
-                  class={classNames(styles.button, 'btn-primary btn-color-primary')}
-                  text="Continue"
-                  disabled={loading()}
-                  onClick={onSubmit}
-                />
-              </div>
+              {(err) => (
+                <div id={errorDescriptionId} class={styles.error} role="alert">
+                  <I18nTsx key={err()} />
+                </div>
+              )}
             </Show>
           </Animated>
         </div>
@@ -287,7 +290,7 @@ export function EnterCodeStep(props: {
   }
 
   return (
-    <div class={classNames(styles.page, VARIANT_CLASSES[props.variant], props.class)}>
+    <div class={classNames(styles.page, props.variant && VARIANT_CLASSES[props.variant], props.class)}>
       <MediaHeader marginBottom={props.variant === 'tab'}>
         <MediaHeader.Sticker name="LoveLetter" size={stickerSize(props.variant)} />
         <MediaHeader.Title>
@@ -317,21 +320,23 @@ export function EnterCodeStep(props: {
         <div class={styles.footer}>
           <Animated type="cross-fade">
             <Show
-              when={!error()}
+              when={error()}
               fallback={(
-                <div class={styles.error} role="alert">
-                  <I18nTsx key={error()} />
+                <div class={styles.buttonContainer}>
+                  <ButtonTsx
+                    class={classNames(styles.button, 'btn-primary btn-color-primary')}
+                    text="Continue"
+                    disabled={loading() || codeSignal[0]().length !== props.sentCode.length}
+                    onClick={onSubmit}
+                  />
                 </div>
               )}
             >
-              <div class={styles.buttonContainer}>
-                <ButtonTsx
-                  class={classNames(styles.button, 'btn-primary btn-color-primary')}
-                  text="Continue"
-                  disabled={loading() || codeSignal[0]().length !== props.sentCode.length}
-                  onClick={onSubmit}
-                />
-              </div>
+              {(err) => (
+                <div class={styles.error} role="alert">
+                  <I18nTsx key={err()} />
+                </div>
+              )}
             </Show>
           </Animated>
         </div>

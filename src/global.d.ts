@@ -26,7 +26,6 @@ declare global {
     middlewareHelper?: MiddlewareHelper;
     timeAppenders?: {element: HTMLElement, callback: () => void}[];
     timeSpan?: HTMLElement;
-    onMiniVideoMouseMove?: (e: MouseEvent) => void;
     message?: Message;
   }
 
@@ -38,14 +37,10 @@ declare global {
   interface HTMLVideoElement {
     _loop?: boolean | number;
     _autoplay?: boolean;
-    mini?: boolean;
   }
 
   interface Window {
     fillChatInputEditorTestData?: () => boolean | Promise<boolean>;
-    Prism?: {
-      manual?: boolean
-    };
     documentPictureInPicture?: DocumentPictureInPicture;
   }
 
@@ -138,6 +133,7 @@ declare global {
     'advanced_chat_management' | 'no_ads' | 'app_icons' | 'infinite_reactions' |
     'animated_userpics' | 'premium_stickers' | 'peer_colors' | 'wallpapers' |
     'saved_tags' | 'last_seen' | 'message_privacy' | 'pm_noforwards' |
+    'effects' | 'ai_compose' | 'rich_formatting' | 'todo' |
     'business_location' | 'business_hours' | 'quick_replies' | 'greeting_message' |
     'away_message' | 'business_bots' | 'business_links' | 'business_intro' | 'folder_tags';
 
@@ -197,6 +193,7 @@ declare global {
     | 'USERNAMES_ACTIVE_TOO_MUCH'
     | 'BOT_INVALID'
     | 'USERNAME_NOT_OCCUPIED'
+    | 'USERNAME_NOT_MODIFIED'
     | 'PINNED_TOO_MUCH'
     | 'LOCATION_INVALID'
     | 'FILE_ID_INVALID'
@@ -215,10 +212,12 @@ declare global {
     | 'AICOMPOSE_FLOOD_PREMIUM'
     | 'AICOMPOSE_TONE_SLUG_INVALID'
     | 'AICOMPOSE_TONE_INVALID'
+    | 'AI_COMPOSE_TASK_MISSING'
     | 'TONE_NOT_FOUND'
     | 'FILTERS_TOO_MUCH'
     | 'PEERS_LIST_EMPTY'
     | 'INVITE_SLUG_EXPIRED'
+    | 'URL_EXPIRED'
     | 'DIALOG_FILTERS_TOO_MUCH'
     | 'CHATLISTS_TOO_MUCH'
     | 'FRESH_RESET_AUTHORISATION_FORBIDDEN'
@@ -232,11 +231,15 @@ declare global {
     | 'REACTIONS_TOO_MANY'
     | 'LIMIT_PER_POST_INVALID'
     | 'INVITE_HASH_EXPIRED'
+    | 'STARREF_EXPIRED'
     | 'PHONE_NOT_OCCUPIED'
     | 'PHONE_NUMBER_INVALID'
+    | 'PERSISTENT_TIMESTAMP_INVALID'
     | 'PARTICIPANT_ID_INVALID'
     | 'PREMIUM_ACCOUNT_REQUIRED'
     | 'BOOST_NOT_MODIFIED'
+    | 'CALL_ALREADY_ACCEPTED'
+    | 'CALL_ALREADY_DECLINED'
     | 'PREMIUM_GIFTED_NOT_ALLOWED'
     | `FLOOD_WAIT_${number}`
     | 'MESSAGE_NOT_MODIFIED'
@@ -314,6 +317,14 @@ declare global {
     | 'PHONE_CODE_EXPIRED'
     | 'PHONE_CODE_INVALID'
     | 'WIDGET_RESPONSE_TIMEOUT'
+    | 'USERNAME_SUFFIX_MISSING'
+    | 'ADDITIONAL_USERNAME_SUFFIX_MISSING'
+    | 'OWNER_USERNAMES_LIMIT_EXCEEDED'
+    | 'BOT_USERNAMES_LIMIT_EXCEEDED'
+    | 'BOT_INVITE_USERS_INVALID'
+    | 'BOT_INVITE_TOO_MANY'
+    | 'BOT_INVITE_FAILED'
+    | 'BOT_INVITE_ALREADY_STARTED'
   ;
 
   type WalletErrorType =
@@ -352,6 +363,7 @@ declare global {
   // matches any element whose id happens to be `electronHelpers`, which message content can render
   const electronHelpers: {
     openExternal(url): void;
+    readonly externalGpuWarmup?: boolean;
   } | undefined;
 
   type DOMRectMinified = {top: number, right: number, bottom: number, left: number};

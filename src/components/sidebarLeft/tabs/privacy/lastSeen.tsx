@@ -21,7 +21,7 @@ const PrivacyLastSeen: Component = () => {
   let privacySection: PrivacySection;
 
   const canHideReadTime = () => {
-    return privacySection.type !== PrivacyType.Everybody || !!privacySection.peerIds.disallow.length;
+    return privacySection.type !== PrivacyType.Everybody || !!privacySection.peerIds.disallow?.length;
   };
 
   onMount(() => {
@@ -47,7 +47,7 @@ const PrivacyLastSeen: Component = () => {
         return;
       }
 
-      const promise = tab.managers.appPrivacyManager.setGlobalPrivacyFlags({hide_read_marks: hide || undefined});
+      const promise = tab.managers.appPrivacyManager.editGlobalPrivacySettings({pFlags: {hide_read_marks: hide || undefined}});
       tab.eventListener.dispatchEvent('privacy', promise);
       return promise;
     });

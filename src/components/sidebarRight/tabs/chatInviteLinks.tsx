@@ -55,7 +55,7 @@ const ChatInviteLinks: Component = () => {
 
     tab.container.classList.add('chat-folders-container', 'chat-discussion-container');
 
-    let stickerContainer: HTMLElement, caption: HTMLElement;
+    let stickerContainer: HTMLElement | undefined, caption: HTMLElement | undefined;
     if(!adminId) {
       stickerContainer = document.createElement('div');
       stickerContainer.classList.add('sticker-container');
@@ -66,14 +66,14 @@ const ChatInviteLinks: Component = () => {
     }
 
     const wrapInviteTitle = (invite: ChatInvite) => {
-      return invite.title ? wrapEmojiText(invite.title) : wrapPlainText(invite.link.split('://').pop());
+      return invite.title ? wrapEmojiText(invite.title) : wrapPlainText(invite.link.split('://').pop() || '');
     };
 
     let inviteLink: ChatInviteLink,
-      menuInvite: ChatInvite,
-      menuItem: K,
-      primaryInvite: ChatInvite,
-      chatInviteLinkTab: InstanceType<typeof AppChatInviteLinkTab>;
+      menuInvite: ChatInvite | undefined,
+      menuItem: K | undefined,
+      primaryInvite: ChatInvite | undefined,
+      chatInviteLinkTab: InstanceType<typeof AppChatInviteLinkTab> | undefined;
     const menuButtons: ButtonMenuItemOptionsVerifiable[] = [{
       icon: 'copy',
       text: 'CopyLink',
@@ -94,8 +94,10 @@ const ChatInviteLinks: Component = () => {
         const _menuItem = menuItem;
         const editTab = tab.slider.createTab(hotReloadGuard.tabs.AppEditChatInviteLinkTab);
         editTab.eventListener.addEventListener('finish', (invite) => {
-          _menuItem.destroy();
-          _menuItem.row.container.replaceWith(createInviteRow(invite).container);
+          if(_menuItem) {
+            _menuItem.destroy();
+            _menuItem.row.container.replaceWith(createInviteRow(invite).container);
+          }
         });
         await editTab.open({
           chatId: chatId,
@@ -105,7 +107,7 @@ const ChatInviteLinks: Component = () => {
           tab.slider.removeTabFromHistory(chatInviteLinkTab);
         }
       },
-      verify: () => menuInvite && !menuInvite.pFlags.revoked
+      verify: () => !!menuInvite && !menuInvite.pFlags.revoked
     }, {
       icon: 'delete',
       className: 'danger',
@@ -122,6 +124,9 @@ const ChatInviteLinks: Component = () => {
         });
 
         const invite = _menuItem?.invite || primaryInvite;
+        if(!invite) {
+          return;
+        }
 
         let chatInvite: MessagesExportedChatInvite;
         try {
@@ -150,7 +155,9 @@ const ChatInviteLinks: Component = () => {
           revokedLinksContent.prepend(row.container);
           primaryInvite = newInvite;
           invitesLoader.remember(primaryInvite?.link);
-          inviteLink.setChatInvite(primaryInvite);
+          if(primaryInvite) {
+            inviteLink.setChatInvite(primaryInvite);
+          }
         }
 
         onRevokedLinksUpdate();
@@ -164,6 +171,9 @@ const ChatInviteLinks: Component = () => {
       text: 'DeleteLink',
       onClick: actions.deleteLink = () => {
         const _menuItem = menuItem;
+        if(!_menuItem) {
+          return;
+        }
         tab.managers.appChatInvitesManager.deleteExportedChatInvite(
           chatId,
           _menuItem.invite.link
@@ -195,7 +205,9 @@ const ChatInviteLinks: Component = () => {
       inviteLink.subtitle.setAttribute(TEXT_LINK_ATTRIBUTE, '');
       if(Modes.a11y) inviteLink.subtitle.tabIndex = 0;
       attachClickEvent(inviteLink.subtitle, () => {
-        openLink(primaryInvite);
+        if(primaryInvite) {
+          openLink(primaryInvite);
+        }
       }, {listenerSetter: tab.listenerSetter});
 
       inviteLinkSection = wrapSolidComponent(() => (
@@ -209,7 +221,7 @@ const ChatInviteLinks: Component = () => {
       ), tab.middlewareHelper.get());
     }
 
-    let additionalLinks: HTMLElement, additionalLinksContent: HTMLElement;
+    let additionalLinks: HTMLElement, additionalLinksContent!: HTMLElement;
     {
       additionalLinks = wrapSolidComponent(() => (
         <Section
@@ -226,7 +238,7 @@ const ChatInviteLinks: Component = () => {
           const editTab = tab.slider.createTab(hotReloadGuard.tabs.AppEditChatInviteLinkTab);
           editTab.eventListener.addEventListener('finish', (chatInvite) => {
             const row = createInviteRow(chatInvite);
-            if(primaryInvite) {
+            if(primaryInvite || !additionalLinksContent.firstElementChild) {
               additionalLinksContent.prepend(row.container);
             } else {
               additionalLinksContent.firstElementChild.after(row.container);
@@ -240,7 +252,7 @@ const ChatInviteLinks: Component = () => {
       }
     }
 
-    let adminsLinks: HTMLElement;
+    let adminsLinks: HTMLElement | undefined;
     if(!adminId) {
       let adminsLinksContent!: HTMLElement;
       const section = adminsLinks = wrapSolidComponent(() => (
@@ -279,7 +291,7 @@ const ChatInviteLinks: Component = () => {
 
         attachClickEvent(chatlist, (e) => {
           const target = findUpClassName(e.target, 'chatlist-chat');
-          if(!target) {
+          if(!target?.dataset.peerId) {
             return;
           }
 
@@ -301,7 +313,7 @@ const ChatInviteLinks: Component = () => {
       loadPromises.push(promise);
     }
 
-    let revokedLinks: HTMLElement, revokedLinksContent: HTMLElement;
+    let revokedLinks: HTMLElement, revokedLinksContent!: HTMLElement;
     {
       revokedLinks = wrapSolidComponent(() => (
         <Section
@@ -335,7 +347,7 @@ const ChatInviteLinks: Component = () => {
         invitesLoader.endRevoked();
         Array.from(revokedLinksContent.children).forEach((el) => {
           const cache = invitesMap.get(el as HTMLElement);
-          cache.destroy(true);
+          cache?.destroy(true);
         });
         onRevokedLinksUpdate();
       }, {listenerSetter: tab.listenerSetter});
@@ -351,9 +363,14 @@ const ChatInviteLinks: Component = () => {
       additionalLinks,
       adminsLinks,
       revokedLinks
-    ].filter(Boolean));
+    ].filter((el): el is HTMLElement => !!el));
 
-    const openLink = (invite: ChatInvite) => {
+    const openLink = (invite: ChatInvite, item?: K) => {
+      // * the menu and the actions are of one link: a second screen, opened by another press while the first one loads, would act on the wrong one
+      if(chatInviteLinkTab) {
+        return;
+      }
+
       const detailTab = chatInviteLinkTab = tab.slider.createTab(hotReloadGuard.tabs.AppChatInviteLinkTab);
       detailTab.eventListener.addEventListener('close', () => {
         chatInviteLinkTab = menuItem = menuInvite = undefined;
@@ -363,7 +380,13 @@ const ChatInviteLinks: Component = () => {
         chatInvite: invite,
         menuButtons,
         actions,
-        onUpdate: menuItem?.update
+        onUpdate: item?.update
+      }).then(() => {
+        // * not before: till then the list is on the screen, and the menu of the main link is the same one
+        if(chatInviteLinkTab === detailTab) {
+          menuItem = item;
+          menuInvite = item?.invite;
+        }
       });
     };
 
@@ -373,19 +396,22 @@ const ChatInviteLinks: Component = () => {
         return;
       }
 
-      menuItem = invitesMap.get(container);
-      menuInvite = menuItem.invite;
-      openLink(menuInvite);
+      const item = invitesMap.get(container);
+      if(!item) {
+        return;
+      }
+
+      openLink(item.invite, item);
     }, {listenerSetter: tab.listenerSetter});
 
     createContextMenu({
       buttons: menuButtons,
       listenTo: tab.scrollable.container,
       findElement: (e) => {
-        const container = findUpClassName(e.target, 'is-link');
+        const container = chatInviteLinkTab ? undefined : findUpClassName(e.target, 'is-link');
         if(container) {
           menuItem = invitesMap.get(container);
-          menuInvite = menuItem.invite;
+          menuInvite = menuItem?.invite;
         }
 
         return container;
@@ -395,9 +421,10 @@ const ChatInviteLinks: Component = () => {
       listenerSetter: tab.listenerSetter
     });
 
-    const loadAnimationPromise = stickerContainer && p.animationData.then(async(cb) => {
+    const animationContainer = stickerContainer;
+    const loadAnimationPromise = animationContainer && p.animationData ? p.animationData.then(async(cb) => {
       const player = await cb({
-        container: stickerContainer,
+        container: animationContainer,
         loop: true,
         autoplay: true,
         width: 120,
@@ -405,7 +432,7 @@ const ChatInviteLinks: Component = () => {
       });
 
       return lottieLoader.waitForFirstFrame(player);
-    });
+    }) : undefined;
 
     type InviteRow = {
       container: HTMLElement,
@@ -424,8 +451,8 @@ const ChatInviteLinks: Component = () => {
 
     const createInviteRow = (invite: ChatInvite) => {
       invitesLoader.remember(invite.link);
-      let title: HTMLDivElement, subtitle: HTMLDivElement, media: HTMLDivElement;
-      let priceElement: HTMLElement, subtitleRight: HTMLElement;
+      let title!: HTMLDivElement, subtitle!: HTMLDivElement, media!: HTMLDivElement;
+      let priceElement: HTMLElement | undefined, subtitleRight: HTMLElement | undefined;
       if(invite.subscription_pricing) {
         priceElement = StarsAmount({
           stars: invite.subscription_pricing.amount
@@ -457,7 +484,7 @@ const ChatInviteLinks: Component = () => {
         delete row.media.dataset.color;
       }
 
-      let onClean: () => void;
+      let onClean: (() => void) | undefined;
 
       const destroy = (unmount?: boolean) => {
         onClean?.();
@@ -479,7 +506,7 @@ const ChatInviteLinks: Component = () => {
         const time = getServerTime();
         const expireDate = invite.expire_date;
         const isExpired = expireDate && expireDate <= time;
-        const isLimit = joined && joined >= invite.usage_limit;
+        const isLimit = !!(joined && invite.usage_limit && joined >= invite.usage_limit);
         const timeLeft = expireDate ? Math.max(0, expireDate - time) : undefined;
 
         if(invite.pFlags.revoked) {
@@ -490,7 +517,7 @@ const ChatInviteLinks: Component = () => {
 
           row.media.dataset.color = 'archive';
           if(circle) {
-            circle.parentElement.remove();
+            circle.parentElement?.remove();
             circle = undefined;
           }
           onClean?.();
@@ -516,7 +543,7 @@ const ChatInviteLinks: Component = () => {
         }
 
         if(!invite.pFlags.revoked && expireDate) {
-          if(!isExpired) {
+          if(!isExpired && timeLeft !== undefined) {
             elements.push(i18n('InviteLink.Sticker.TimeLeft', [wrapLeftDuration(timeLeft)]));
           } else {
             row.media.dataset.color = 'red';
@@ -527,7 +554,7 @@ const ChatInviteLinks: Component = () => {
 
         if(!invite.pFlags.revoked && ((expireDate && !isExpired) || (invite.usage_limit && !isLimit))) {
           const limitProgress = invite.usage_limit ? joined / invite.usage_limit : undefined;
-          const timeProgress = expireDate ? 1 - timeLeft / (expireDate - (invite.start_date || invite.date)) : undefined;
+          const timeProgress = expireDate && timeLeft !== undefined ? 1 - timeLeft / (expireDate - (invite.start_date || invite.date)) : undefined;
           const progress = Math.max(limitProgress ?? 0, timeProgress ?? 0);
 
           const color1 = hexToRgb(customProperties.getProperty('green-color'));
@@ -542,14 +569,12 @@ const ChatInviteLinks: Component = () => {
             circle.style.strokeDasharray = `${totalLength * (1 - progress)}, ${totalLength}`;
 
             if(isExpired) {
-              const c = () => {
-                _circle.parentElement.remove();
-              };
-
               const _circle = circle;
               circle = undefined;
 
-              setTimeout(c, 400);
+              setTimeout(() => {
+                _circle.parentElement?.remove();
+              }, 400);
             }
           }
         }
@@ -560,7 +585,7 @@ const ChatInviteLinks: Component = () => {
       const cache: K = {row, invite, update, destroy};
       invitesMap.set(row.container, cache);
 
-      let circle: SVGCircleElement, totalLength = 146.70338439941406;
+      let circle: SVGCircleElement | undefined, totalLength = 146.70338439941406;
       if((invite.expire_date || invite.usage_limit) && isActiveInvite(invite)) {
         if(invite.expire_date) {
           onClean = () => {
@@ -576,7 +601,7 @@ const ChatInviteLinks: Component = () => {
           </svg>
         `);
 
-        circle = row.media.lastElementChild.firstElementChild as any;
+        circle = (row.media.lastElementChild?.firstElementChild as SVGCircleElement | null | undefined) ?? undefined;
       }
 
       update();
@@ -588,7 +613,7 @@ const ChatInviteLinks: Component = () => {
       revokedLinks.classList.toggle('hide', !revokedLinksContent.childElementCount);
     };
 
-    const appendInvites = (revoked: boolean, invites: ChatInvite[]) => {
+    const appendInvites = (revoked: boolean, invites: ChatInvite[] | undefined) => {
       if(!invites?.length) {
         return;
       }
@@ -604,7 +629,7 @@ const ChatInviteLinks: Component = () => {
       additionalLinksContent.after(end);
       let loading = false;
       const observer = new IntersectionObserver((entries) => {
-        if(loading || !lastItem(entries).isIntersecting) {
+        if(loading || !lastItem(entries)?.isIntersecting) {
           return;
         }
 
@@ -639,7 +664,10 @@ const ChatInviteLinks: Component = () => {
         primaryInvite = chatFull.exported_invite as ChatInvite;
       }
 
-      inviteLink.setChatInvite(primaryInvite || usernames[0]);
+      const mainInvite = primaryInvite || usernames[0];
+      if(mainInvite) {
+        inviteLink.setChatInvite(mainInvite);
+      }
       invitesLoader.remember(primaryInvite?.link);
 
       appendInvites(false, invitesLoader.takePage(false, chatInvites));
@@ -679,7 +707,10 @@ const ChatInviteLinks: Component = () => {
       });
     });
 
-    loadPromises.push(loadAnimationPromise, loadLinksPromise);
+    if(loadAnimationPromise) {
+      loadPromises.push(loadAnimationPromise);
+    }
+    loadPromises.push(loadLinksPromise);
     await Promise.all(loadPromises);
   })());
 

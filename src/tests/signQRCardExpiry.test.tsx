@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {afterEach, beforeAll, expect, test, vi} from 'vitest';
 import {render} from 'solid-js/web';
 
@@ -8,7 +9,7 @@ import {stubBrowserGlobals} from '@/tests/helpers/browserGlobals';
 const mocks = vi.hoisted(() => ({
   exportLoginToken: vi.fn(),
   paintQrCode: vi.fn(),
-  library: undefined as Promise<unknown>,
+  library: undefined as Promise<unknown> | undefined,
   offsetDelay: 0
 }));
 
@@ -142,7 +143,7 @@ test('a token that runs out while the clock\'s offset is asked for is not shown:
   document.body.append(container);
   dispose = render(() => <SignQRCard spec={{name: 'signQR'} as any}/>, container);
 
-  const revealed = new Set<string>();
+  const revealed = new Set<string | undefined>();
   const observer = new MutationObserver(() => container.querySelectorAll('canvas').forEach((canvas) => {
     if(canvas.style.visibility !== 'hidden') revealed.add(canvas.dataset.token);
   }));
@@ -205,4 +206,13 @@ test('a theme change while a new code is drawn: the new code is shown, not the o
   await vi.advanceTimersByTimeAsync(0);
   expect(shown()).toEqual(['tg://login?token=Ag']);
   expect(container.querySelectorAll('canvas')).toHaveLength(1);
+});
+
+test('a token the server refuses: the reason in place of an endless spinner', async() => {
+  mocks.exportLoginToken.mockRejectedValue({type: 'FLOOD_WAIT_300'});
+  mount();
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(document.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+  expect(document.querySelector('.preloader')).toBeNull();
 });

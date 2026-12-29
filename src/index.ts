@@ -61,6 +61,7 @@ import replaceChildrenPolyfill from '@helpers/dom/replaceChildrenPolyfill';
 import listenForWindowPrint from '@helpers/dom/windowPrint';
 import cancelImageEvents from '@helpers/dom/cancelImageEvents';
 import listenForLinkPress from '@helpers/dom/linkPress';
+import {attachTurnOnA11y} from '@helpers/dom/appLandmarks';
 import {DeactivatedScreen, onStartImportFailed, showDeactivatedScreen} from '@/pages/deactivatedScreen';
 import {bootstrapIm, importAppTopLevel} from '@/pages/bootstrapIm';
 import PasscodeLockScreenController from '@components/passcodeLock/passcodeLockScreenController'; PasscodeLockScreenController;
@@ -106,6 +107,7 @@ function randomlyChooseVersionFromSearch() {
 
 function getPermanentWebVersion() {
   const value = localStorage.getItem('kz_version');
+  if(!value) return value;
   try {
     return JSON.parse(value);
   } catch(err) {
@@ -126,7 +128,7 @@ async function checkLastActiveAccountFromTMe() {
         sessionStorage.get('xt_instance')
       ]);
 
-      if(accountNumber <= totalAccounts && accountNumber !== getCurrentAccount()) {
+      if(accountNumber && totalAccounts && accountNumber <= totalAccounts && accountNumber !== getCurrentAccount()) {
         changeAccount(accountNumber, false, true);
       }
     }
@@ -139,6 +141,10 @@ function setManifest() {
 }
 
 function setViewportHeightListeners() {
+  // The browser's bars and the on-screen keyboard are what `1vh`, the default (base.scss), does not follow. Elsewhere it is the same
+  // height, and a value on the root would restyle the whole page at every step of a window's resize.
+  if(!IS_TOUCH_SUPPORTED) return;
+
   const w = window.visualViewport || window;
   let setViewportVH = false;
   let lastVH: number;
@@ -146,7 +152,7 @@ function setViewportHeightListeners() {
     const vh = toViewportUnit(setViewportVH && !overlayCounter.isOverlayActive ? (w as VisualViewport).height || (w as Window).innerHeight : getAppWindow().innerHeight);
     if(lastVH === vh) {
       return;
-    } else if(IS_TOUCH_SUPPORTED && lastVH < vh && (vh - lastVH) > 1) {
+    } else if(lastVH < vh && (vh - lastVH) > 1) {
       blurActiveElement(); // (Android) fix blurring inputs when keyboard is being closed (e.g. closing keyboard by back arrow and touching a bubble)
     }
 
@@ -164,6 +170,15 @@ function setViewportHeightListeners() {
   };
   bindVH(getAppWindow());
   onAppWindowChange((win) => bindVH(win));
+
+  // iOS may still report the old innerHeight in the `resize` of a turned phone and send no other one after it
+  // (webkit.org/b/170595): read it again once the visual viewport follows. The keyboard leaves innerHeight as it is.
+  const {visualViewport} = window;
+  if(IS_APPLE_MOBILE && visualViewport) {
+    visualViewport.addEventListener('resize', () => {
+      if(visualViewport.scale < 1.01) setVH();
+    });
+  }
 
   if(IS_STICKY_INPUT_BUGGED) {
     const toggleResizeMode = () => {
@@ -201,16 +216,17 @@ function setSidebarLeftWidth() {
   // The SolidJS signal and `#column-left.is-collapsed` mirror the EFFECTIVE collapsed state: the persisted preference
   // AND not handheld, where the single-column layout must render the bar expanded (else `.is-collapsed .item-main`
   // clamps the slider and pendingSuggestion falls back to icon-only). 601-925px keeps the class on intentionally (the
-  // drawer's SCSS expects it) while `isCollapsed()` returns false there. The drag handler in sidebarLeft sets signal and
-  // class directly (off handheld its raw value is already the effective one).
+  // drawer's SCSS expects it) while `isCollapsed()` returns false there. The drag handler in sidebarLeft sets the signal
+  // directly (off handheld its raw value is already the effective one).
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useIsSidebarCollapsed();
   const sizes = useMediaSizes();
+  // Looked up once: as the app returns from a Document PiP window, the sizes change while the column is still in that one
+  const el = document.getElementById('column-left');
   createEffect(() => {
     setIsSidebarCollapsed(isUserCollapsedLeft() && !sizes.isMobile);
   });
   createEffect(() => {
-    const el = document.getElementById('column-left');
-    if(el) el.classList.toggle('is-collapsed', isSidebarCollapsed());
+    el?.classList.toggle('is-collapsed', isSidebarCollapsed());
   });
 }
 
@@ -337,7 +353,7 @@ function mountTestDcBadge() {
 
 // The bare `import.meta.env.DEV` is deliberate: only a `false` literal at the call site makes rolldown drop the
 // dynamic import before chunking (`VITE_PREVIEW` is a literal too; a production build has neither sandbox).
-if(import.meta.env.DEV || import.meta.env.VITE_PREVIEW) {
+if(import.meta.env.DEV || import.meta.env.VITE_PREVIEW || import.meta.env.VITE_E2E) {
   (window as any)['showPopupSandbox'] = async() => {
     const {showPopupSandbox} = await import('@components/popupSandbox');
     await showPopupSandbox();
@@ -386,7 +402,7 @@ onDocumentReady(async() => {
   // ?popups=1 must take over before the session is restored. The literal `import.meta.env.DEV` is not redundant with
   // `IS_POPUP_SANDBOX`: only a `false` at the call site makes rolldown drop the dynamic import before chunking, else a
   // ~150 KB orphan chunk is emitted.
-  if(import.meta.env.DEV && IS_POPUP_SANDBOX) {
+  if((import.meta.env.DEV || import.meta.env.VITE_PREVIEW || import.meta.env.VITE_E2E) && IS_POPUP_SANDBOX) {
     // `bootstrapState` goes first, on its own: see the note at the top of that module.
     await import('@components/popupSandbox/bootstrapState');
     const {startPopupSandbox} = await import('@components/popupSandbox');
@@ -394,7 +410,7 @@ onDocumentReady(async() => {
     return;
   }
 
-  if((import.meta.env.DEV || import.meta.env.VITE_PREVIEW) && IS_WIDGET_SANDBOX) {
+  if((import.meta.env.DEV || import.meta.env.VITE_PREVIEW || import.meta.env.VITE_E2E) && IS_WIDGET_SANDBOX) {
     await import('@components/popupSandbox/bootstrapState');
     const {startWidgetSandbox} = await import('@components/widgetSandbox/sandbox');
     await startWidgetSandbox();
@@ -408,7 +424,7 @@ onDocumentReady(async() => {
   // with the passcode on or changing, no chat list is kept in the clear or shown (lib/bootSnapshot/common); without
   // Modes.snapshot, what an earlier start left goes. Snapshots are the production servers' alone: the test servers,
   // with their own accounts and passcode, leave them be
-  if(Modes.snapshot) settleBootSnapshotOnStart(readIsUsingPasscode);
+  if(Modes.snapshot) settleBootSnapshotOnStart(() => readIsUsingPasscode().then((isUsingPasscode) => isUsingPasscode ?? true));
   else if(!Modes.test) deleteLeftBootSnapshots();
   await checkLastActiveAccountFromTMe();
 
@@ -470,6 +486,9 @@ onDocumentReady(async() => {
   onLanguageApply();
   rootScope.addEventListener('language_apply', onLanguageApply);
 
+  const turnOnA11yButton = document.getElementById('turn-on-a11y') as HTMLButtonElement | null;
+  if(turnOnA11yButton && !Modes.a11y) attachTurnOnA11y(turnOnA11yButton);
+
   if(!sendAllStatesPromise) {
     return;
   }
@@ -511,7 +530,8 @@ onDocumentReady(async() => {
   });
 
   /** won't fire if font is loaded too fast */
-  function fadeInWhenFontsReady(elem: HTMLElement, promise: Promise<any>) {
+  function fadeInWhenFontsReady(elem: HTMLElement | null, promise: Promise<any>) {
+    if(!elem) return;
     elem.style.opacity = '0';
 
     promise.then(() => {
@@ -617,7 +637,7 @@ onDocumentReady(async() => {
       // a page opened on a slot of its own to add an account goes back to the account it was added from
       back: accountNumber !== 1 ? async(host) => {
         await sessionStorage.set({should_animate_main: 1});
-        const previousAccount = getValidatedAccount(await sessionStorage.get('previous_account'));
+        const previousAccount = getValidatedAccount(await sessionStorage.get('previous_account') ?? 1);
         await sessionStorage.delete('previous_account');
         await host.leave();
         changeAccount(previousAccount);

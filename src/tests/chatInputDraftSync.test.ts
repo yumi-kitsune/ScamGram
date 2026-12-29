@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import '@/tests/mocks/chatInputIntegrationUi';
 import '@helpers/peerIdPolyfill';
 import ChatInput from '@components/chat/input';
@@ -38,7 +39,7 @@ afterEach(() => {mounted?.editor.destroy(); mounted?.input.remove(); frames.leng
 function setup({canWriteRich = true} = {}) {
   mounted = mountChatInputEditor();
   const {editor, input} = mounted;
-  let effect: string;
+  let effect: string | undefined;
   const saves: ReturnType<typeof deferredPromise<boolean>>[] = [];
   const syncDraft = vi.fn((_args: {localDraft?: DraftMessage.draftMessage}) => {
     const save = deferredPromise<boolean>();
@@ -113,7 +114,14 @@ test('keeps local changes ahead of a remote update and sends them once', async()
   host.saveDraft();
   expect(editor.getRichValue().value).toBe('My edit');
   expect(syncDraft).toHaveBeenCalledTimes(1);
-  expect(syncDraft.mock.calls[0][0].localDraft.message).toBe('My edit');
+  expect(syncDraft.mock.calls[0][0].localDraft!.message).toBe('My edit');
+});
+
+test('a draft keeps the space that a text of a link has before a bot\'s name', () => {
+  const {host, editor, syncDraft} = setup();
+  editor.setTextWithEntities(' @somebot query, edited ');
+  host.saveDraft();
+  expect(syncDraft.mock.calls[0][0].localDraft!.message).toBe(' @somebot query, edited');
 });
 
 test('takes a newer draft from another session over text already saved here', async() => {
@@ -305,7 +313,7 @@ test.each(['reply', 'effect'] as const)('saves a locally changed %s even when te
   else host.setEffect('42');
   host.saveDraft();
   expect(syncDraft).toHaveBeenCalledTimes(1);
-  const draft = syncDraft.mock.calls[0][0].localDraft;
+  const draft = syncDraft.mock.calls[0][0].localDraft!;
   if(kind === 'reply') expect((draft.reply_to as InputReplyTo.inputReplyToMessage).reply_to_msg_id).toBe(9);
   else expect(draft.effect).toBe('42');
 });
@@ -315,7 +323,7 @@ test('resaves undo to the former received content after a local draft was publis
   await apply('Remote');
   editor.setTextWithEntities('My edit');
   host.saveDraft();
-  editor.setRichMessage(richDraft('Remote').rich_message);
+  editor.setRichMessage(richDraft('Remote').rich_message!);
   host.saveDraft();
   expect(syncDraft).toHaveBeenCalledTimes(2);
 });
@@ -369,7 +377,7 @@ test('saves an effect chosen while the reply of a received draft is read', async
   await new Promise((resolve) => setTimeout(resolve));
   host.saveDraft();
   expect(syncDraft).toHaveBeenCalledTimes(1);
-  expect(syncDraft.mock.calls[0][0].localDraft.effect).toBe('42');
+  expect(syncDraft.mock.calls[0][0].localDraft!.effect).toBe('42');
 });
 
 test('a clear that comes while the reply of a received draft is read leaves no text behind', async() => {
@@ -422,7 +430,7 @@ test('treats a programmatic local replacement as a new draft', async() => {
   host.setInputValue('Local replacement', false, false);
   flush();
   expect(syncDraft).toHaveBeenCalledTimes(1);
-  expect(syncDraft.mock.calls[0][0].localDraft.message).toBe('Local replacement');
+  expect(syncDraft.mock.calls[0][0].localDraft!.message).toBe('Local replacement');
 });
 
 test('does not mark typing before a deferred hydration frame as received content', () => {
@@ -433,7 +441,7 @@ test('does not mark typing before a deferred hydration frame as received content
   flush();
   host.saveDraft();
   expect(syncDraft).toHaveBeenCalledTimes(1);
-  expect(syncDraft.mock.calls[0][0].localDraft.message).toBe('Typed before frame');
+  expect(syncDraft.mock.calls[0][0].localDraft!.message).toBe('Typed before frame');
 });
 
 test('saves what is typed over a rich draft the composer could not load', async() => {
@@ -448,7 +456,7 @@ test('saves what is typed over a rich draft the composer could not load', async(
   host.acceptUserEditOverUnsupportedRichMessageDraft();
   host.saveDraft();
   expect(syncDraft).toHaveBeenCalledTimes(1);
-  expect(syncDraft.mock.calls[0][0].localDraft.message).toBe('My own text');
+  expect(syncDraft.mock.calls[0][0].localDraft!.message).toBe('My own text');
 });
 
 test('keeps a rich draft out of a field that may not write rich text', async() => {
@@ -465,14 +473,14 @@ test('keeps a rich draft out of a field that may not write rich text', async() =
   host.acceptUserEditOverUnsupportedRichMessageDraft();
   host.saveDraft();
   expect(syncDraft).toHaveBeenCalledTimes(1);
-  expect(syncDraft.mock.calls[0][0].localDraft.message).toBe('My own text');
+  expect(syncDraft.mock.calls[0][0].localDraft!.message).toBe('My own text');
 });
 
 test('restores a draft into the editor the field settles on', async() => {
   const {host, editor, syncDraft, flush} = setup();
-  let settle: () => void;
+  let settle!: () => void;
   host.richMessageInput.richReady = new Promise<void>((resolve) => settle = resolve);
-  let answer: (draft: DraftMessage.draftMessage) => void;
+  let answer!: (draft: DraftMessage.draftMessage) => void;
   host.managers.appDraftsManager.getDraft = () => new Promise((resolve) => answer = resolve);
 
   const restoring = host.setDraft(undefined, false);
@@ -488,4 +496,52 @@ test('restores a draft into the editor the field settles on', async() => {
   expect(replacement.getRichValue().value).toBe('Saved');
   host.saveDraft();
   expect(syncDraft).not.toHaveBeenCalled();
+});
+
+test('hands the text being typed over to the supergroup its group became, without the reply', () => {
+  const {host, editor, syncDraft} = setup();
+  host.replyToMsgId = 7;
+  editor.setTextWithEntities('Half a message');
+
+  host.copyDraftTo(-99);
+
+  expect(syncDraft).toHaveBeenCalledTimes(1);
+  expect(syncDraft.mock.calls[0][0]).toMatchObject({peerId: -99, onlyOverEmpty: true});
+  expect(syncDraft.mock.calls[0][0].localDraft!.message).toBe('Half a message');
+  expect(syncDraft.mock.calls[0][0].localDraft!.reply_to).toBeUndefined();
+});
+
+test('leaves the draft of the supergroup alone when nothing was typed', () => {
+  const {host, syncDraft} = setup();
+  host.replyToMsgId = 7;
+
+  host.copyDraftTo(-99);
+
+  expect(syncDraft).not.toHaveBeenCalled();
+});
+
+test('a chat opened to reply or to forward into it takes its draft\'s text, not its reply', async() => {
+  const draft = richDraft('Kept');
+  draft.reply_to = {_: 'inputReplyToMessage', reply_to_msg_id: 9} as DraftMessage.draftMessage['reply_to'];
+  for(const [chosen, keepsDraftReply] of [
+    [{replyToMsgId: 5}, false],
+    [{forwarding: {[42]: [1]}}, false],
+    [{replyToMsgId: 5, replyIsAutomatic: true}, true],
+    [{}, true]
+  ] as const) {
+    const {host, editor, flush, syncDraft} = setup();
+    Object.assign(host, chosen);
+    host.managers.appDraftsManager.getDraft = async() => draft;
+    host.initMessageReply = vi.fn(async() => {});
+    expect(await host.setDraft(undefined, false)).toBe(true);
+    expect(editor.getRichValue().value).toBe('Kept');
+    expect(host.initMessageReply).toHaveBeenCalledTimes(keepsDraftReply ? 1 : 0);
+    if('replyToMsgId' in chosen && !keepsDraftReply) {
+      flush();
+      host.saveDraft();
+      expect((syncDraft.mock.calls[0][0].localDraft!.reply_to as InputReplyTo.inputReplyToMessage).reply_to_msg_id).toBe(5);
+    }
+    mounted.editor.destroy();
+    mounted.input.remove();
+  }
 });

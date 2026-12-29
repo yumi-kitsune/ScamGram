@@ -39,16 +39,16 @@ export function showTelegramApiSetup(onSave: (apiId: string, apiHash: string) =>
       </form>
     </div>`;
 
-  const title = screen.querySelector<HTMLElement>('h1');
-  const intro = screen.querySelector<HTMLElement>('#sg-api-intro');
-  const form = screen.querySelector('form');
-  const id = form.querySelector<HTMLInputElement>('#sg-api-id');
-  const hash = form.querySelector<HTMLInputElement>('#sg-api-hash');
-  const error = form.querySelector<HTMLElement>('#sg-api-error');
-  const why = intro.querySelector<HTMLButtonElement>('#sg-api-why');
-  const about = intro.querySelector<HTMLElement>('#sg-api-about');
-  const back = form.querySelector<HTMLButtonElement>('#sg-api-back');
-  const save = form.querySelector<HTMLButtonElement>('[type=submit]');
+  const title = screen.querySelector('h1')!;
+  const intro = screen.querySelector<HTMLElement>('#sg-api-intro')!;
+  const form = screen.querySelector('form')!;
+  const id = form.querySelector<HTMLInputElement>('#sg-api-id')!;
+  const hash = form.querySelector<HTMLInputElement>('#sg-api-hash')!;
+  const error = form.querySelector<HTMLElement>('#sg-api-error')!;
+  const why = intro.querySelector<HTMLButtonElement>('#sg-api-why')!;
+  const about = intro.querySelector<HTMLElement>('#sg-api-about')!;
+  const back = form.querySelector<HTMLButtonElement>('#sg-api-back')!;
+  const save = form.querySelector<HTMLButtonElement>('[type=submit]')!;
 
   why.onclick = () => {
     about.hidden = !about.hidden;
@@ -62,10 +62,10 @@ export function showTelegramApiSetup(onSave: (apiId: string, apiHash: string) =>
     screen.scrollTop = 0;
     title.focus({preventScroll: true});
   };
-  const portal = intro.querySelector('a');
+  const portal = intro.querySelector('a')!;
   portal.onclick = () => showForm(true);
   portal.onauxclick = (event) => { if(event.button === 1) showForm(true); };
-  intro.querySelector<HTMLButtonElement>('#sg-api-skip').onclick = () => showForm(true);
+  intro.querySelector<HTMLButtonElement>('#sg-api-skip')!.onclick = () => showForm(true);
   back.onclick = () => showForm(false);
 
   const invalid = (input: HTMLInputElement, message: string) => {

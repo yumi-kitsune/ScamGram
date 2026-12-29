@@ -13,6 +13,7 @@ import handleScrollSideEvent from '@helpers/dom/handleScrollSideEvent';
 import debounce from '@helpers/schedulers/debounce';
 import throttle from '@helpers/schedulers/throttle';
 import {AppManagers} from '@lib/managers';
+import noop from '@helpers/noop';
 import {logger} from '@lib/logger';
 import {AnimatedSuper} from '@components/animatedSuper';
 import {AnimatedCounter} from '@components/animatedCounter';
@@ -72,7 +73,7 @@ export type ChatPinnedMessageController = TopbarPlateController & {
   isUserHidden: () => boolean,
   isLocked: () => boolean,
 
-  testMid: (mid: number, lastScrollDirection?: number) => void,
+  testMid: (mid: number | undefined, lastScrollDirection?: number) => void,
   setCorrectIndex: (lastScrollDirection?: number) => void,
   setCorrectIndexThrottled: (lastScrollDirection?: number) => void,
   handleFollowingPinnedMessage: () => Promise<void>,
@@ -124,7 +125,7 @@ export default function createChatPinnedMessage(
 
   let mids: number[] = [];
   let offsetIndex = 0;
-  let count = 0;
+  let count: number | null = 0;
   let pinnedIndex = -1;
   let pinnedMid = 0;
   let pinnedMaxMid = 0;
@@ -138,6 +139,7 @@ export default function createChatPinnedMessage(
   let userHidden = false;
   let locked = false;
   const isStatic = !chat.isPinnedMessagesNeeded();
+  const getThreadId = () => chat.threadId || chat.monoforumThreadId;
   let plateSetHidden!: (hidden: boolean) => void;
 
   let prepared = false;
@@ -160,14 +162,14 @@ export default function createChatPinnedMessage(
       icon: 'unpin',
       text: 'UnpinMessage',
       onClick: () => {
-        showPinMessagePopup(chat.peerId, pinnedMid, true, undefined, chat.threadId);
+        showPinMessagePopup(chat.peerId, pinnedMid, true, undefined, getThreadId());
       },
       verify: () => managers.appPeersManager.canPinMessage(chat.peerId)
     }, {
       icon: 'eyecross',
       text: 'Popup.Unpin.HideTitle',
       onClick: () => {
-        showPinMessagePopup(chat.peerId, 0, true, undefined, chat.threadId);
+        showPinMessagePopup(chat.peerId, 0, true, undefined, getThreadId());
       },
       verify: async() => !(await managers.appPeersManager.canPinMessage(chat.peerId))
     }],
@@ -185,7 +187,7 @@ export default function createChatPinnedMessage(
       canPin ? pinnedMid : 0,
       true,
       undefined,
-      chat.threadId
+      getThreadId()
     );
   }, {listenerSetter});
 
@@ -226,12 +228,14 @@ export default function createChatPinnedMessage(
    * topic would reset and refetch the plate of every other open topic.
    */
   function isOurPinUpdate(threadId: number | undefined, updatedMids: number[] | undefined) {
-    if(threadId) return threadId === chat.threadId;
-    if(!chat.threadId || !chat.isForum || !updatedMids?.length) return true;
+    const ownThreadId = getThreadId();
+    // the list of all of a channel's direct messages holds the pins of each thread
+    if(threadId) return threadId === ownThreadId || (!ownThreadId && chat.isMonoforum);
+    if(!ownThreadId || !(chat.isForum || chat.isMonoforum) || !updatedMids?.length) return true;
     return updatedMids.some((mid) => {
       const message = chat.getMessage(mid);
       // not cached — can't rule it out, so assume it's ours and refetch
-      return !message || getMessageThreadId(message, {isForum: true}) === chat.threadId;
+      return !message || getMessageThreadId(message, {isForum: chat.isForum}) === ownThreadId;
     });
   }
 
@@ -262,7 +266,7 @@ export default function createChatPinnedMessage(
     if(anchorMid) {
       const promise = getCurrentIndexPromise ??= getCurrentIndex(anchorMid, false);
       promise.then(() => {
-        if(count) testMid(anchorMid);
+        if(count !== 0) testMid(anchorMid);
       });
     } else {
       setCorrectIndex(0);
@@ -270,7 +274,7 @@ export default function createChatPinnedMessage(
   });
 
   listenerSetter.add(rootScope)('peer_pinned_hidden', ({peerId, threadId}) => {
-    if(peerId !== chat.peerId || (threadId || undefined) !== (chat.threadId || undefined)) return;
+    if(peerId !== chat.peerId || (threadId || undefined) !== (getThreadId() || undefined)) return;
     userHidden = true;
     plateSetHidden(true);
   });
@@ -293,7 +297,7 @@ export default function createChatPinnedMessage(
       return;
     }
 
-    if((loadedBottom || loadedTop) && !count) {
+    if((loadedBottom || loadedTop) && count === 0) {
       debug && bound('not needed 2');
       return;
     }
@@ -313,24 +317,24 @@ export default function createChatPinnedMessage(
 
   const setCorrectIndexThrottled = throttle(setCorrectIndex, 100, false);
 
-  function testMid(mid: number, lastScrollDirection?: number) {
+  function testMid(mid: number | undefined, lastScrollDirection?: number) {
     if(isStatic) return;
     if(userHidden) return;
     // Same guard as `setCorrectIndex`: the list is loaded and there is nothing
     // pinned here. Without it every direct `testMid` (the topbar fires one on
     // each jump-to-message) falls through to another `getCurrentIndex` fetch.
-    if((loadedBottom || loadedTop) && !count) return;
+    if((loadedBottom || loadedTop) && count === 0) return;
 
-    let currentIndex: number = mids.findIndex((_mid) => _mid <= mid);
+    let currentIndex: number = mid !== undefined ? mids.findIndex((_mid) => _mid <= mid) : -1;
     if(currentIndex !== -1 && !isNeededMore(currentIndex)) {
       currentIndex += offsetIndex;
-    } else if(loadedTop && mid < mids[mids.length - 1]) {
+    } else if(loadedTop && mid !== undefined && mid < mids[mids.length - 1]) {
       currentIndex = mids.length - 1 + offsetIndex;
     } else {
       return getCurrentIndexPromise ??= getCurrentIndex(mid, lastScrollDirection !== undefined);
     }
 
-    const newPinnedMid = mids.find((_mid) => _mid <= mid) || mids[mids.length - 1];
+    const newPinnedMid = (mid !== undefined && mids.find((_mid) => _mid <= mid)) || mids[mids.length - 1];
     // Also detect pin-mid drift at the same numeric index — e.g. a new pin
     // pushed the previous "newest" down, so `pinnedIndex=0` still matches
     // but the actual pin at that slot is different. Without this check
@@ -351,15 +355,16 @@ export default function createChatPinnedMessage(
   }
 
   function isNeededMore(currentIndex: number) {
-    return (count > LOAD_COUNT &&
+    const total = count ?? (offsetIndex + mids.length);
+    return ((count === null || count > LOAD_COUNT) &&
       (
         (!loadedBottom && currentIndex <= LOAD_OFFSET) ||
-        (!loadedTop && (count - 1 - currentIndex) <= LOAD_OFFSET)
+        (!loadedTop && (total - 1 - currentIndex) <= LOAD_OFFSET)
       )
     );
   }
 
-  async function getCurrentIndex(mid: number, correctAfter = true) {
+  async function getCurrentIndex(mid: number | undefined, correctAfter = true) {
     if(loading) return;
     loading = true;
 
@@ -376,6 +381,7 @@ export default function createChatPinnedMessage(
           limit: LOAD_COUNT,
           backLimit: LOAD_COUNT,
           threadId: chat.threadId,
+          monoforumThreadId: chat.monoforumThreadId,
           needRealOffsetIdOffset: true
         }).then((r) => {
           gotRest = true;
@@ -386,14 +392,14 @@ export default function createChatPinnedMessage(
       if(!pinnedMaxMid) {
         const promise = managers.appMessagesManager.getPinnedMessage(
           chat.peerId,
-          chat.threadId
+          getThreadId()
         ).then((p) => {
           if(!p.maxId || destroyed) return;
           pinnedMaxMid = p.maxId;
 
           if(!gotRest && correctAfter) {
             mids = [pinnedMaxMid];
-            count = p.count;
+            count = p.count ?? null;
             pinnedIndex = 0;
             pinnedMid = mids[0];
             setPinnedMessageDebounced();
@@ -408,29 +414,31 @@ export default function createChatPinnedMessage(
 
       const history = result.history;
 
-      let backLimited = history.findIndex((_mid) => _mid <= mid);
+      let backLimited = mid !== undefined ? history.findIndex((_mid) => _mid <= mid) : -1;
       if(backLimited === -1) {
         backLimited = history.length;
       }
 
-      offsetIndex = Math.max(0, result.offsetIdOffset) ? result.offsetIdOffset - backLimited : 0;
+      const offsetIdOffset = result.offsetIdOffset ?? 0;
+      offsetIndex = Math.max(0, offsetIdOffset) ? offsetIdOffset - backLimited : 0;
       const oldCount = count;
       const oldPinnedMid = pinnedMid;
       mids = history.slice();
       count = result.count;
 
-      if(!count) {
+      if(count === 0 || (count === null && !mids.length && result.isEnd.both)) {
         // Nothing is pinned in this scope — drop the pin we were showing so
         // the `pinnedMessages` getter stops reporting a phantom hint into
         // `ChatSavedPosition`, which would re-seed (and re-flash) the plate
         // on the next open of this peer/topic.
+        count = 0;
         pinnedMid = 0;
         pinnedIndex = -1;
         plateSetHidden(true);
       }
 
-      loadedTop = (offsetIndex + mids.length) === count;
-      loadedBottom = !offsetIndex;
+      loadedTop = count !== null ? (offsetIndex + mids.length) === count : result.isEnd.top;
+      loadedBottom = count !== null ? !offsetIndex : result.isEnd.bottom;
 
       bound && bound('result', mid, result, backLimited, offsetIndex, loadedTop, loadedBottom);
 
@@ -449,6 +457,11 @@ export default function createChatPinnedMessage(
     } catch(err) {
       if(destroyed) return;
       log.error('getCurrentIndex error', err);
+    }
+
+    // * no pin, or none known since the lookup failed: nothing to keep room for till a later lookup finds one
+    if(count === 0) {
+      topbar.dropPinnedReserve(controller);
     }
 
     loading = false;
@@ -528,18 +541,23 @@ export default function createChatPinnedMessage(
       // the plate was painted from a hint and nothing has been fetched yet —
       // `testMid(0)` would land on the OLDEST pin, reversing the cycle.
       const wrapMid = pinnedMaxMid || mids[0] || mid;
-      testMid(pinnedIndex >= (count - 1) ? wrapMid : mid - 1);
+      const isAtOldest = count !== null ? pinnedIndex >= (count - 1) : (loadedTop && pinnedIndex >= offsetIndex + mids.length - 1);
+      testMid(isAtOldest ? wrapMid : mid - 1);
     });
   }
 
   async function _setPinnedMessage(skipReveal = false) {
     const seq = ++renderSeq;
-    if(count) {
+    const hasPins = count !== 0 && (count !== null || mids.length > 0);
+    if(hasPins) {
       const message = chat.getMessage(pinnedMid);
+      if(!message) {
+        return;
+      }
 
       const isLast = pinnedIndex === 0;
-      animatedCounter.container.classList.toggle('is-last', isLast);
-      if(!isLast) {
+      animatedCounter.container.classList.toggle('is-last', isLast || count === null);
+      if(!isLast && count !== null) {
         animatedCounter.setCount(count - pinnedIndex);
       }
 
@@ -561,7 +579,7 @@ export default function createChatPinnedMessage(
         isSensitive: chat.isSensitive || isMessageSensitive(message),
         textColor: 'primary-text-color',
         canTranslate: translatesMessage(chat.type, message as Message.message),
-        middleware: animatedSubtitle.getRow(pinnedIndex).middlewareHelper.get()
+        middleware: animatedSubtitle.rows[pinnedIndex].middleware.get()
       });
 
       await Promise.all(loadPromises);
@@ -587,7 +605,8 @@ export default function createChatPinnedMessage(
         animatedMedia.clearRows();
       }
 
-      pinnedMessageBorder.render(count, count - pinnedIndex - 1);
+      const displayCount = count ?? mids.length;
+      pinnedMessageBorder.render(displayCount, displayCount - pinnedIndex - 1);
       wasPinnedIndex = pinnedIndex;
       plate.container.dataset.mid = '' + message.mid;
       updateActionButton(message as Message.message);
@@ -599,7 +618,7 @@ export default function createChatPinnedMessage(
       updateActionButton();
     }
 
-    setIsMany(count > 1);
+    setIsMany(count !== null ? count > 1 : (mids.length > 1 || !loadedTop || !loadedBottom));
   }
 
   function getSingleInlineButton(message?: Message.message): KeyboardInlineButton | undefined {
@@ -629,7 +648,7 @@ export default function createChatPinnedMessage(
 
     const media = message?.media;
     const webPage = media?._ === 'messageMediaWebPage' ? media.webpage : undefined;
-    const onCallClick = webPage && getWebPageActionOnClick(webPage, ['telegram_call'], message.fromId);
+    const onCallClick = webPage && getWebPageActionOnClick(webPage, ['telegram_call'], message?.fromId);
 
     if(onCallClick) {
       buttonText = I18n.format('PinnedJoinCall', true);
@@ -653,12 +672,12 @@ export default function createChatPinnedMessage(
 
         if(handler) {
           buttonText = button.text;
-          newBtn = createCustomActionButton({
+          const btn = newBtn = createCustomActionButton({
             text: handler.text,
             onClick: handler.onClick,
             as: handler.as
           });
-          handler.refCallbacks.forEach((cb) => cb(newBtn));
+          handler.refCallbacks.forEach((cb) => cb(btn));
           customButtonMiddleware = middleware;
         } else {
           middleware.destroy();
@@ -672,7 +691,7 @@ export default function createChatPinnedMessage(
       const BUTTON_PADDING_X = 32;
       const BUTTON_MAX_WIDTH = 160;
       const TEXT_TO_BUTTON_GAP = 8;
-      const textWidth = getTextWidth(buttonText, FontFullBold);
+      const textWidth = getTextWidth(buttonText ?? '', FontFullBold);
       const buttonWidth = Math.min(Math.ceil(textWidth) + BUTTON_PADDING_X, BUTTON_MAX_WIDTH) - 48;
       plate.container.style.setProperty('--action-button-width', `${buttonWidth + TEXT_TO_BUTTON_GAP}px`);
     }
@@ -736,7 +755,7 @@ export default function createChatPinnedMessage(
     setUserHidden: (v: boolean) => {
       userHidden = v;
       if(v) plateSetHidden(true);
-      else if(count > 0) plateSetHidden(false);
+      else if(count !== 0 && (count !== null || mids.length > 0)) plateSetHidden(false);
     },
     isLocked: () => locked,
     testMid,
@@ -749,9 +768,14 @@ export default function createChatPinnedMessage(
       count = 1;
       pinnedIndex = 0;
       _setPinnedMessage();
+      // * reopened after a lock, the discussion may be up before its post
+      chat.getMessage(mid) || managers.appMessagesManager.reloadMessages(chat.peerId, [mid])
+      .then(() => {
+        if(!destroyed) _setPinnedMessage();
+      }, noop);
     },
     get pinnedMessages() {
-      return pinnedMid ? {mid: pinnedMid, index: pinnedIndex, count} : undefined;
+      return pinnedMid ? {mid: pinnedMid, index: pinnedIndex, count: count ?? mids.length} : undefined;
     },
     prepareInitial: async({mid, index, count: hintCount}) => {
       if(userHidden || !mid || pinnedMid === mid) return;
@@ -765,7 +789,7 @@ export default function createChatPinnedMessage(
     revealPrepared: () => {
       if(!prepared) return;
       prepared = false;
-      if(!count) return;
+      if(count === 0) return;
       // * the sender's settings may have come to the chat after the plate was prepared, while the old plate was still up
       refreshActionButton();
       plateSetHidden(false);

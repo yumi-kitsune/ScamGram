@@ -1,10 +1,15 @@
+import type {Message} from '@layer';
 import {bindActiveWindowListener} from '@helpers/appWindow';
 import prepareTextWithEntitiesForCopying from '@helpers/prepareTextWithEntitiesForCopying';
+import {telegramTextToTiptap} from '@components/chat/inputEditor/model';
+import {tiptapToRichMessage} from '@components/chat/inputEditor/richMessage';
 import {getCopiedRange, isBeyondOnlyTime, NOT_TEXT, writeCopy} from '@components/chat/messageTextCopy';
 import {getRichQuotePageElement, getRichQuoteSelection} from '@components/chat/richQuoteSelection';
 import {RICH_QUOTE_SOURCE_ATTRIBUTE} from '@components/chat/richQuoteSources';
-import {richMessageToPlainMessage} from '@lib/richMessage';
-import {sliceRichQuoteBlocks} from '@lib/richQuote';
+import {flattenRichMessageSummary, isRichMessagePart, richMessageOfBlocks, richMessageToPlainMessage} from '@lib/richMessage';
+import {getCopiedRichBlocks, paragraphBlock, sliceRichQuoteBlocks} from '@lib/richQuote';
+import {EMPTY_RICH_TEXT} from '@lib/richTextProcessor/concatRichText';
+import parseEntities from '@lib/richTextProcessor/parseEntities';
 
 function getSelectedPage(range: Range) {
   const page = getRichQuotePageElement(range.commonAncestorContainer);
@@ -19,9 +24,9 @@ function getSelectedPage(range: Range) {
 // Let the browser copy a range whose edge includes text missing from the rich-message source, or that text is lost.
 function isEdgeOutsideTexts(range: Range, page: Element) {
   const walker = page.ownerDocument.createTreeWalker(page, NodeFilter.SHOW_TEXT);
-  let first: Text, last: Text;
-  for(let node = walker.nextNode() as Text; node; node = walker.nextNode() as Text) {
-    if(node.parentElement.closest(NOT_TEXT)) continue;
+  let first: Text | undefined, last: Text | undefined;
+  for(let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    if(node.parentElement?.closest(NOT_TEXT)) continue;
     if(!range.intersectsNode(node)) {
       if(first) break;
       continue;
@@ -35,7 +40,7 @@ function isEdgeOutsideTexts(range: Range, page: Element) {
     }
   }
 
-  return !!first && [first, last].some((node) => !node.parentElement.closest(`[${RICH_QUOTE_SOURCE_ATTRIBUTE}]`));
+  return !!(first && last) && [first, last].some((node) => !node.parentElement?.closest(`[${RICH_QUOTE_SOURCE_ATTRIBUTE}]`));
 }
 
 /**
@@ -58,11 +63,39 @@ function onCopy(e: ClipboardEvent) {
     return;
   }
 
-  const plain = richMessageToPlainMessage({_: 'richMessage', pFlags: {}, blocks, photos: [], documents: []});
+  const plain = richMessageToPlainMessage(richMessageOfBlocks(blocks));
   writeCopy(e, prepareTextWithEntitiesForCopying(plain, undefined, blocks));
 }
 
-let listen = () => {
+/**
+ * Messages copied whole, each under its `meta` line. With a rich message among them their blocks go beside the flat
+ * text, laid out as it is; a plain message, a part of a rich one (its rest not loaded) and one whose blocks leave no
+ * text to copy go in them as their flat text.
+ */
+export function prepareMessagesForCopying(messages: Message.message[], meta?: string[]) {
+  const copied = messages.map((message) => {
+    const {rich_message: richMessage} = message;
+    if(richMessage) {
+      const {text, entities} = flattenRichMessageSummary(richMessage);
+      return {text, entities, blocks: isRichMessagePart(richMessage) ? [] : getCopiedRichBlocks(richMessage.blocks)};
+    }
+
+    return {
+      text: message.message,
+      entities: message.totalEntities || message.entities || parseEntities(message.message),
+      blocks: []
+    };
+  });
+
+  const blocks = copied.some(({blocks}) => blocks.length) ? copied.flatMap(({text, entities, blocks}, idx) => [
+    ...(idx ? [paragraphBlock(EMPTY_RICH_TEXT)] : []),
+    ...(meta?.[idx] ? [paragraphBlock({_: 'textPlain', text: meta[idx]})] : []),
+    ...(blocks.length ? blocks : tiptapToRichMessage(telegramTextToTiptap(text, entities), {draft: true}).output.blocks)
+  ]) : undefined;
+  return prepareTextWithEntitiesForCopying(copied, meta, blocks);
+}
+
+let listen: (() => void) | undefined = () => {
   bindActiveWindowListener((w) => w.document, 'copy', onCopy);
   listen = undefined;
 };

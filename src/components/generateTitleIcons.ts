@@ -3,7 +3,7 @@ import {Chat, User} from '@layer';
 import {i18n} from '@lib/langPack';
 import apiManagerProxy from '@lib/apiManagerProxy';
 import rootScope from '@lib/rootScope';
-import generateFakeIcon from '@components/generateFakeIcon';
+import {getScamBadge} from '@components/scamGram/warnings';
 import {getScamTopicId} from '@lib/scamGram/index';
 import generatePremiumIcon from '@components/generatePremiumIcon';
 import generateVerifiedIcon from '@components/generateVerifiedIcon';
@@ -36,7 +36,7 @@ export default async function generateTitleIcons({
   peer ??= apiManagerProxy.getPeer(peerId);
   const elements: HTMLElement[] = [];
   if(!noFakeIcon) {
-    const badge = generateFakeIcon((peer as User.user)?.pFlags, getScamTopicId(peerId));
+    const badge = getScamBadge((peer as User.user)?.pFlags, getScamTopicId(peerId));
     if(badge) elements.push(badge);
   }
   if(!peer) {
@@ -112,10 +112,11 @@ export default async function generateTitleIcons({
     elements.push(span);
   }
 
-  let botVerification: HTMLElement;
-  if((peer as User.user | Chat.channel).bot_verification_icon && !noBotVerifiedIcon) {
+  let botVerification: HTMLElement | undefined;
+  const botVerificationIcon = (peer as User.user | Chat.channel).bot_verification_icon;
+  if(botVerificationIcon && !noBotVerifiedIcon) {
     const {container} = wrapAdaptiveCustomEmoji({
-      docId: (peer as User.user | Chat.channel).bot_verification_icon,
+      docId: botVerificationIcon,
       size: 24,
       wrapOptions: {...wrapOptions, textColor: wrapOptions?.textColor === 'white' ? 'white' : 'primary-color'}
     });

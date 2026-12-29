@@ -53,7 +53,7 @@ export type PopupPickUserOptions = Modify<ConstructorParameters<typeof AppSelect
   onClose?: () => void,
   onCloseAfterTimeout?: () => void,
   middleware?: never,
-  titleLangKey: LangPackKey,
+  titleLangKey?: LangPackKey,
   titleLangArgs?: FormatterArguments,
   initial?: PeerId[],
   prependPeerIds?: PeerId[],
@@ -115,13 +115,9 @@ async function wrapTopicRow({
 }
 
 export default function showPickUserPopup(options: PopupPickUserOptions) {
-  let multiSelect: AppSelectPeers['multiSelect'];
-  if(typeof(options.multiSelect) === 'boolean') {
-    multiSelect = options.multiSelect ? 'enabled' : 'disabled';
-  } else {
-    multiSelect = options.multiSelect;
-  }
-  multiSelect ||= 'disabled';
+  const multiSelect: AppSelectPeers['multiSelect'] = typeof(options.multiSelect) === 'boolean' ?
+    (options.multiSelect ? 'enabled' : 'disabled') :
+    (options.multiSelect || 'disabled');
 
   const _onSelect = options.onSelect;
 
@@ -129,12 +125,11 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
   const [canGoBack, setCanGoBack] = createSignal(false);
   const [multiSelectMode, setMultiSelectMode] = createSignal<AppSelectPeers['multiSelect']>(multiSelect);
 
-  let selector: AppSelectPeers;
+  let selector: AppSelectPeers | undefined;
   let forumSelector: AppSelectPeers | undefined;
   let transition: ReturnType<typeof TransitionSlider> | undefined;
   let forumNavigationItem: NavigationItem | undefined;
-  let btnConfirm: HTMLButtonElement;
-  const monoforumPeers = new Set<PeerId>();
+  let btnConfirm: HTMLButtonElement | undefined;
   const selected: Array<PopupPickUserSelectedItem> = [];
 
   let context: PopupContextValue;
@@ -152,15 +147,21 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
     }
 
     busy = true;
+    // * read before the choice is taken: a partly failed forward drops the rows it reached, and the last one ends the mode
+    const isSeveral = multiSelectMode() === 'enabled';
     try {
-      const res = _onSelect(selected);
+      const res = _onSelect?.(selected);
       if(res instanceof Promise) {
         await res;
       }
-
-      busy = false;
     } catch(err) {
       busy = false;
+      // * a single choice is made anew by the next click, which would otherwise act on the refused one again
+      if(!isSeveral) {
+        selected.length = 0;
+        [selector, forumSelector].forEach((sel) => sel?.removeBatch(sel.getSelected()));
+      }
+
       throw err;
     }
 
@@ -176,10 +177,12 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
     const [_peerId, _threadId] = key.split('_');
     const peerId = _peerId.toPeerId();
     const threadId = _threadId ? +_threadId : undefined;
+    // * by the chat of this very choice: a topic and a person of a channel's direct messages may be chosen together
+    const isMonoforum = apiManagerProxy.isMonoforum(peerId);
     const item: PopupPickUserSelectedItem = {
       peerId,
-      threadId: monoforumPeers.has(peerId) ? undefined : threadId,
-      monoforumThreadId: monoforumPeers.has(peerId) ? threadId : undefined,
+      threadId: isMonoforum ? undefined : threadId,
+      monoforumThreadId: isMonoforum ? threadId : undefined,
       key
     };
 
@@ -191,7 +194,8 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
       return;
     }
 
-    await finalize();
+    // * nobody waits for a click: what a refusal calls for is done by now
+    await finalize().catch((err) => console.error('the choice was refused', err));
   };
 
   const trackMultiSelectMode = (sel: AppSelectPeers) => {
@@ -208,14 +212,14 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
   };
 
   const onBackClick = () => {
-    if(forumSelector) {
+    if(forumSelector && selector) {
       const selected = forumSelector.getSelected();
       selector.removeBatch(selector.getSelected(), false);
       selector.setMultiSelectMode(forumSelector.multiSelect);
       selector.addInitial(selected);
     }
 
-    transition?.(selector.container);
+    if(selector) transition?.(selector.container);
     if(forumNavigationItem) {
       appNavigationController.removeItem(forumNavigationItem);
       forumNavigationItem = undefined;
@@ -229,15 +233,16 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
     isMonoforum: _isMonoforum
   }: {
     peerId: PeerId,
-    placeholder: LangPackKey,
+    placeholder?: LangPackKey,
     isMonoforum: boolean
   }) => {
+    const sel = selector;
+    if(!sel) return;
     const fsMiddlewareHelper = middleware.create();
     const fsMiddleware = fsMiddlewareHelper.get();
     const deferred = deferredPromise<void>();
-    let offsetIndex: number, lastQuery: string, firstRender = true;
-    if(_isMonoforum) monoforumPeers.add(peerId);
-    const selected = selector.getSelected();
+    let offsetIndex: number | undefined, lastQuery: string | undefined, firstRender = true;
+    const selected = sel.getSelected();
     const fs = forumSelector = new AppSelectPeers({
       middleware: fsMiddleware,
       appendTo: tabsContainer,
@@ -275,7 +280,7 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
         }
 
         if(!middleware()) {
-          return;
+          return {result: [], isEnd: false};
         }
 
         offsetIndex = getDialogIndex(result.dialogs[result.dialogs.length - 1]);
@@ -294,7 +299,7 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
           firstRender = false;
 
           if(apiManagerProxy.isBotforum(peerId)) {
-            threadIds.unshift(undefined);
+            threadIds.unshift(0);
           }
         }
 
@@ -307,8 +312,8 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
         }
 
         elements.forEach((element) => {
-          const sel = fs.selected.has(element.dataset.peerId);
-          element.prepend(fs.checkbox(sel, undefined, element.querySelector<HTMLElement>('.peer-title, .row-title')));
+          const sel = fs.selected.has(element.dataset.peerId ?? '');
+          element.prepend(fs.checkbox(sel, undefined, element.querySelector<HTMLElement>('.peer-title, .row-title') || undefined));
         });
         fs.list[!append ? 'append' : 'prepend'](...elements);
       },
@@ -318,7 +323,7 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
       noSearch: _isMonoforum && !selected.length
     });
 
-    fs.setMultiSelectMode(selector.multiSelect);
+    fs.setMultiSelectMode(sel.multiSelect);
     trackMultiSelectMode(fs);
     fs.addInitial(selected);
     fs.container.classList.add('tabs-tab');
@@ -343,7 +348,7 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
     });
   };
 
-  const createFolderTabs = (afterElement: HTMLElement) => {
+  const createFolderTabs = (afterElement: HTMLElement, sel: AppSelectPeers) => {
     let menu: HTMLElement;
     let prevId = -1;
     const mount = document.createElement('div');
@@ -351,7 +356,7 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
     afterElement.after(mount);
     let scrollableContext: ScrollableContextValue;
 
-    const sectionContainer = selector.selectorSearch.section.container;
+    const sectionContainer = sel.selectorSearch.section.container;
     const unobserve = observeResize(sectionContainer, () => {
       mount.style.top = sectionContainer.offsetHeight + 'px';
     });
@@ -370,8 +375,8 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
       };
 
       fastSmoothScroll({
-        container: selector.scrollable.container,
-        element: selector.section.container,
+        container: sel.scrollable.container,
+        element: sel.section.container,
         position: 'start',
         getElementPosition: ({elementPosition}) => elementPosition -
           mount.offsetHeight -
@@ -401,7 +406,7 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
             await new Promise<void>((resolve) => scrollToStart(resolve));
           }
 
-          selector.setFolderId(filterId);
+          sel.setFolderId(filterId);
           prevId = id;
         },
         prevId,
@@ -441,7 +446,7 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
 
     lateMiddleware.onClean(dispose);
 
-    selector.onSearchChange = (query) => {
+    sel.onSearchChange = (query) => {
       mount.classList.toggle('is-collapsed', !!query);
     };
 
@@ -449,19 +454,21 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
   };
 
   function Inner() {
-    context = useContext(PopupContext);
+    const popupContext = useContext(PopupContext);
+    if(!popupContext) throw new Error('PopupContext is not provided');
+    context = popupContext;
     managers = untrack(() => context.managers);
     middleware = untrack(() => context.middlewareHelper.get());
     night = untrack(() => context.night);
 
-    selector = new AppSelectPeers({
+    const sel = selector = new AppSelectPeers({
       ...options,
       multiSelect,
       middleware,
       appendTo: tabsContainer,
       onChange: (length, changes) => {
         btnConfirm?.classList.toggle('is-visible', !!length);
-        changes.forEach(({key, add}) => onSingleSelect(selector, key, add));
+        changes.forEach(({key, add}) => onSingleSelect(sel, key, add));
         options.onChange?.(length, changes);
       },
       onSelect: async(peerId, adding, e) => {
@@ -489,7 +496,7 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
       },
       onFirstRender: () => {
         setShow(true);
-        selector.checkForTriggers();
+        sel.checkForTriggers();
       },
       noPlaceholder: true,
       rippleEnabled: false,
@@ -499,9 +506,9 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
       noInstantLoad: true,
       noSearch: options.noSearch
     });
-    selector.container.classList.add('tabs-tab');
+    sel.container.classList.add('tabs-tab');
 
-    trackMultiSelectMode(selector);
+    trackMultiSelectMode(sel);
 
     const loadPromises: Promise<any>[] = [];
     if(options.showTopPeers) {
@@ -519,12 +526,12 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
           return peers;
         }
       });
-      selector.heightContainer.before(group.container);
+      sel.heightContainer.before(group.container);
 
-      loadPromises.push(createFolderTabs(group.container));
+      loadPromises.push(createFolderTabs(group.container, sel));
 
-      const prevOnSearchChange = selector.onSearchChange;
-      selector.onSearchChange = (query) => {
+      const prevOnSearchChange = sel.onSearchChange;
+      sel.onSearchChange = (query) => {
         group.container.classList.toggle('is-collapsed', !!query);
         prevOnSearchChange?.(query);
       };
@@ -533,9 +540,10 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
         const topPeerElements = group.list.querySelectorAll<HTMLElement>('.chatlist-chat');
 
         topPeerElements.forEach((el) => {
+          if(!el.dataset.peerId) return;
           const peerId = el.dataset.peerId.toPeerId();
-          const sel = selector.selected.has(peerId);
-          el.prepend(selector.checkbox(sel, 'white'));
+          const isSelected = sel.selected.has(peerId);
+          el.prepend(sel.checkbox(isSelected, 'white'));
         });
       });
     }
@@ -546,21 +554,21 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
         const row = await wrapTopicRow({...topic, middleware});
         if(!middleware()) return;
         const label = row.querySelector<HTMLElement>('.row-title');
-        row.prepend(selector.checkbox(selector.selected.has(row.dataset.peerId), undefined, label));
-        selector.searchSection.container.after(row);
-        const onSearchChange = selector.onSearchChange;
-        selector.onSearchChange = (query) => {
+        row.prepend(sel.checkbox(sel.selected.has(row.dataset.peerId ?? ''), undefined, label ?? undefined));
+        sel.searchSection.container.after(row);
+        const onSearchChange = sel.onSearchChange;
+        sel.onSearchChange = (query) => {
           row.classList.toggle('hide', !!query);
           onSearchChange?.(query);
         };
-        row.classList.toggle('hide', !!selector.inputSearch.value);
+        row.classList.toggle('hide', !!sel.inputSearch.value);
       }).catch(noop);
     }
 
     if(options.initial) {
-      selector.addInitial(options.initial);
+      sel.addInitial(options.initial);
     }
-    selector.container.classList.add('active');
+    sel.container.classList.add('active');
 
     if(options.useTopics) {
       transition = TransitionSlider({
@@ -571,21 +579,21 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
         onTransitionEnd: (id) => {
           if(!id) {
             (Array.from(tabsContainer.children) as HTMLElement[]).forEach((el) => {
-              if(el !== selector.container) {
+              if(el !== sel.container) {
                 (el as any).middlewareHelper?.destroy();
                 el.remove();
               }
             });
           } else {
-            selector.clearInput();
+            sel.clearInput();
           }
         }
       });
-      transition(selector.container);
+      transition(sel.container);
     }
 
     Promise.all(loadPromises).then(() => {
-      selector.loadFirst();
+      selector?.loadFirst();
     });
 
     return tabsContainer;
@@ -633,7 +641,7 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
             canGoBack={canGoBack()}
             onBackClick={onBackClick}
           />
-          <PopupElement.Title title={options.titleLangArgs ? i18n(options.titleLangKey, options.titleLangArgs) : options.titleLangKey} />
+          <PopupElement.Title title={options.titleLangKey && options.titleLangArgs ? i18n(options.titleLangKey, options.titleLangArgs) : options.titleLangKey} />
           {/* 'hidden' is the only mode where multiselect is available but off — 'disabled' has none
               to offer and 'enabled' is already selecting, so the button belongs to that state alone */}
           <Show when={multiSelectMode() === 'hidden'}>
@@ -658,7 +666,7 @@ export default function showPickUserPopup(options: PopupPickUserOptions) {
   });
 
   return {
-    get selector() {
+    get selector(): AppSelectPeers | undefined {
       return selector;
     },
     get middleware() {
@@ -726,7 +734,7 @@ export async function showPickUser2Popup<T extends boolean = false>({
     });
 
     if(limit) {
-      popup.selector?.setLimit(limit, limitCallback);
+      popup.selector?.setLimit(limit, limitCallback ?? noop);
     }
   });
 }

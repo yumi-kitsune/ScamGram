@@ -1,6 +1,6 @@
 import type {ActiveAccountNumber} from '@lib/accounts/types';
 import type AppStateManager from '@appManagers/appStateManager';
-import type {OverwatchEvent} from './overwatchEvents';
+import type {OverwatchEvent} from '@lib/scamGram/overwatchEvents';
 
 export type OverwatchAlert = OverwatchEvent & {topicId: number};
 export type OverwatchState = {
@@ -21,7 +21,7 @@ export function hasOverwatchPair(state: OverwatchState, event: OverwatchEvent) {
   return !!state.seen[key] || state.pending.some((item) => pair(item) === key);
 }
 
-export function sameOverwatchAlert(a: OverwatchAlert, b: OverwatchAlert) {
+export function sameOverwatchAlert(a: OverwatchAlert | undefined, b: OverwatchAlert | undefined) {
   return !!a && !!b && a.peerId === b.peerId && a.userId === b.userId && a.mid === b.mid;
 }
 

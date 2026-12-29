@@ -1,9 +1,10 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import '@helpers/peerIdPolyfill';
 import AppSharedMediaTab from '@components/sidebarRight/tabs/sharedMediaTab';
 
 const mocks = vi.hoisted(() => ({
-  tab: undefined as AppSharedMediaTab,
+  tab: undefined as AppSharedMediaTab | undefined,
   render: vi.fn(),
   setQuery: vi.fn(),
   applyProfile: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock('@components/slider', () => ({
   }
 }));
 
+vi.mock('@components/sliderTab', () => ({SliderSuperTabEventable: class {}}));
 vi.mock('@lib/rootScope', () => ({default: {myId: 1}}));
 vi.mock('@lib/solidjs/hotReloadGuardProvider', () => ({
   default: (props: {children: unknown}) => props.children
@@ -125,7 +127,7 @@ describe('shared media is loaded when it becomes visible', () => {
 
   it('selects a deep-link media tab after the initial load has selected its default tab', async() => {
     const tab = createTab();
-    let finishInitialLoad: () => void;
+    let finishInitialLoad!: () => void;
     let selected = '';
     mocks.loadSidebarMedia.mockReturnValue(new Promise<void>((resolve) => {
       finishInitialLoad = () => {
@@ -182,7 +184,7 @@ describe('shared media is loaded when it becomes visible', () => {
 
   it('does not apply a deep-link tab after its chat was destroyed during the first media load', async() => {
     const tab = createTab();
-    let finishInitialLoad: () => void;
+    let finishInitialLoad!: () => void;
     mocks.loadSidebarMedia.mockReturnValue(new Promise<void>((resolve) => finishInitialLoad = resolve));
     const selectedTab = tab.setSearchTab('stories');
     await tab.ensureLoaded();

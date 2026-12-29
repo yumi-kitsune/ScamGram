@@ -1,5 +1,5 @@
 import {createMemo, batch, untrack, createRoot, createEffect, createSignal, on, Accessor} from 'solid-js';
-import {createStore, SetStoreFunction} from 'solid-js/store';
+import {createStore, reconcile, SetStoreFunction} from 'solid-js/store';
 import {Message} from '@layer';
 import I18n from '@lib/langPack';
 import apiManagerProxy from '@lib/apiManagerProxy';
@@ -19,7 +19,7 @@ type TT = {
     token: string
   }},
   languages: {[lang: string]: number},
-  language: TranslatableLanguageISO,
+  language: TranslatableLanguageISO | undefined,
   total: number,
   totalForeign: number,
   isFull?: boolean
@@ -42,16 +42,17 @@ export type MessageTranslationTextSource = {
 let state: T, setState: SetStoreFunction<T>, myLanguages: Accessor<Set<TranslatableLanguageISO>>;
 const processingMessages = new Map<string, ProcessingMessage>();
 const [resets, setResets] = createSignal(0);
-let _createStore = () => {
+const [assumedLanguages, setAssumedLanguages] = createStore<{[peerId: PeerId]: TranslatableLanguageISO | undefined}>({});
+let _createStore: (() => void) | undefined = () => {
   _createStore = undefined;
   [state, setState] = createStore({});
 
   createRoot(() => {
     const [appSettings] = useAppSettings();
     myLanguages = createMemo(() => {
-      const myLanguages = new Set(
-        getDoNotTranslateLanguages(appSettings.translations.doNotTranslate).concat(I18n.langCodeNormalized())
-      );
+      const myLanguages = new Set(getDoNotTranslateLanguages(appSettings.translations.doNotTranslate));
+      const langCode = I18n.langCodeNormalized();
+      if(langCode) myLanguages.add(langCode);
 
       return myLanguages;
     });
@@ -149,7 +150,7 @@ export function resetPeerLanguage(peerId: PeerId) {
     }
   }
   batch(() => {
-    setState(peerId, undefined);
+    setState({[peerId]: undefined});
     setResets((count) => count + 1);
   });
 }
@@ -158,8 +159,9 @@ function resetPeerLanguages() {
   processingMessages.clear();
   batch(() => {
     for(const peerId of untrack(() => Object.keys(state))) {
-      setState(+peerId as PeerId, undefined);
+      setState({[+peerId as PeerId]: undefined});
     }
+    setAssumedLanguages(reconcile({}));
     setResets((count) => count + 1);
   });
 }
@@ -215,7 +217,7 @@ function updatePeerLanguage(peerId: PeerId) {
   if(!current) return;
 
   let language = current.language;
-  let count = current.languages[language] || 0;
+  let count = language !== undefined ? current.languages[language] || 0 : 0;
   for(const lang in current.languages) {
     const nextCount = current.languages[lang] || 0;
     if(nextCount > count) {
@@ -239,8 +241,8 @@ function removeMessageLanguage(peerId: PeerId, mid: number) {
   const languageCount = current.languages[language] || 0;
   const isForeign = !myLanguages().has(language);
   batch(() => {
-    setState(peerId, 'messages', mid, undefined);
-    setState(peerId, 'languages', language, languageCount > 1 ? languageCount - 1 : undefined);
+    setState(peerId, 'messages', {[mid]: undefined});
+    setState(peerId, 'languages', {[language]: languageCount > 1 ? languageCount - 1 : undefined});
     setState(peerId, 'total', Math.max(0, current.total - 1));
     if(isForeign) {
       setState(peerId, 'totalForeign', Math.max(0, current.totalForeign - 1));
@@ -331,6 +333,12 @@ export function getMessageLanguage(peerId: PeerId, mid: number): TranslatableLan
   return state[peerId]?.messages[mid]?.language;
 }
 
+/** Stands in until the peer's own messages tell a foreign language: they may be too few yet, or mostly in the user's */
+export function assumePeerLanguage(peerId: PeerId, language: TranslatableLanguageISO | undefined) {
+  _createStore?.();
+  setAssumedLanguages(peerId, language);
+}
+
 export default function usePeerLanguage(peerId: () => PeerId, onlyIfForeign?: boolean) {
   return createMemo(() => {
     const _peerId = peerId();
@@ -340,14 +348,16 @@ export default function usePeerLanguage(peerId: () => PeerId, onlyIfForeign?: bo
 
     _createStore?.();
     const current = state[_peerId];
+    const assumed = assumedLanguages[_peerId];
     if(current && current.total < MIN_TOTAL_PROCESSED_MESSAGES && !current.isFull) {
-      return;
+      return assumed;
     }
 
     if(onlyIfForeign && current && (current.totalForeign / current.total) < MIN_FOREIGN_PERCENTAGE) {
-      return;
+      return assumed;
     }
 
-    return current?.language;
+    // '' when most messages are too short to tell theirs
+    return current?.language || assumed;
   });
 }

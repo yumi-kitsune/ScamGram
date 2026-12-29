@@ -19,6 +19,7 @@ import apiManagerProxy from '@lib/apiManagerProxy';
 import {NULL_PEER_ID} from '@appManagers/constants';
 import rootScope from '@lib/rootScope';
 import CallInstance from '@lib/calls/callInstance';
+import getHangUpReason from '@lib/calls/helpers/getHangUpReason';
 import CALL_STATE from '@lib/calls/callState';
 import GROUP_CALL_STATE from '@lib/calls/groupCallState';
 import IS_CONFERENCE_CALL_SUPPORTED from '@environment/conferenceCallSupport';
@@ -33,7 +34,7 @@ import getConferenceInviteErrorLangKey from '@lib/calls/conferenceInviteError';
 import callTransitionCoordinator from '@lib/calls/callTransitionCoordinator';
 import {groupCallToInput} from '@lib/calls/helpers/groupCallUpdates';
 import {CALL_PROTOCOL_LIBRARY_VERSIONS} from '@lib/calls/p2P/getCallProtocol';
-import {CALL_REQUEST_TIMEOUT, CALL_WAITING_RING_VOLUME} from '@lib/calls/constants';
+import {CALL_CONNECT_TIMEOUT, CALL_RECEIVE_TIMEOUT, CALL_RING_TIMEOUT, CALL_WAITING_RING_VOLUME} from '@lib/calls/constants';
 import isCallRequestTooOld from '@lib/calls/helpers/isCallRequestTooOld';
 import preloadCallAssets from '@lib/calls/helpers/preloadCallAssets';
 import {CallAccount, captureCallAccount, getCallAccountOf, holdEndedCall} from '@lib/calls/callAccount';
@@ -81,6 +82,7 @@ export class CallsController extends EventListenerBase<{
   instance: (details: {hasCurrent: boolean, instance: CallInstance}) => void,
   accepting: (instance: CallInstance) => void, // это костыль. используется при параллельном вызове, чтобы заменить звонок в topbarCall
   incompatible: (userId: UserId) => void,
+  requestFailed: (instance: CallInstance, err: ApiError) => void,
   conferenceMigration: (details: {
     instance: CallInstance,
     state: 'started' | 'completed' | 'failed'
@@ -95,7 +97,7 @@ export class CallsController extends EventListenerBase<{
   private audioAsset: ReturnType<typeof getCallAudioAsset>;
   // Call waiting rings through its own player: the shared one may be busy with the current call's tone, and stopping that tone would silence the call being made.
   private callWaitingAudioAsset: AudioAssetPlayer<Record<'incoming', string>>;
-  private callWaitingInstance: CallInstance;
+  private callWaitingInstance: CallInstance | undefined;
   private instances: Map<CallId, CallInstance>;
   private sortedInstances: Array<CallInstance>;
   private tempId: number;
@@ -117,6 +119,7 @@ export class CallsController extends EventListenerBase<{
     }
 
     this.audioAsset = getCallAudioAsset();
+    this.audioAsset.load('incoming');
     this.tempId = 0;
     this.instances = new Map();
     this.sortedInstances = [];
@@ -263,7 +266,7 @@ export class CallsController extends EventListenerBase<{
         incoming.overrideConnectionState(CALL_STATE.PENDING);
         incoming.setPhoneCall(call);
         // Unanswered is "missed", unless another call is still up when the timer fires ("busy" to the caller).
-        incoming.setHangUpTimeout(CALL_REQUEST_TIMEOUT, () => {
+        incoming.setHangUpTimeout(CALL_RING_TIMEOUT, () => {
           return this.isOtherCallActive(incoming) ? 'phoneCallDiscardReasonBusy' : 'phoneCallDiscardReasonMissed';
         });
 
@@ -291,7 +294,11 @@ export class CallsController extends EventListenerBase<{
         }
 
         // Not accepted yet, so there is no `b` to derive a key with (tdlib takes phoneCall in WaitAcceptResult / WaitConfirmResult alone).
-        if(!instance.dh?.b) {
+        const dh = instance.dh;
+        const b = dh?.b;
+        const expectedG_a_hash = dh?.g_a_hash;
+        const p = dh?.p;
+        if(!b || !expectedG_a_hash || !p) {
           this.log.warn('ignoring phoneCall for a call that has not been accepted', call.id);
           break;
         }
@@ -301,19 +308,21 @@ export class CallsController extends EventListenerBase<{
 
         // Only what the peer sent in the clear may be logged: `dh` holds the
         // private exponent, and error-level logs are kept in production.
-        const dh = instance.dh;
         const g_a = call.g_a_or_b;
         const g_a_hash = await apiManagerProxy.invokeCrypto('sha256', g_a);
         if(instance.isClosing) break;
-        if(!bytesCmpConstTime(dh.g_a_hash, g_a_hash)) {
-          this.log.error('Incorrect g_a_hash', {expected: bytesToHex(dh.g_a_hash), actual: bytesToHex(g_a_hash)});
+        if(!g_a_hash || !bytesCmpConstTime(expectedG_a_hash, g_a_hash)) {
+          this.log.error('Incorrect g_a_hash', {
+            expected: bytesToHex(expectedG_a_hash),
+            actual: g_a_hash ? bytesToHex(g_a_hash) : undefined
+          });
           await instance.hangUp('phoneCallDiscardReasonDisconnect');
           break;
         }
 
         let key: Uint8Array, key_fingerprint: string;
         try {
-          ({key, key_fingerprint} = await instance.managers.appCallsManager.computeKey(g_a, dh.b, dh.p));
+          ({key, key_fingerprint} = await instance.managers.appCallsManager.computeKey(g_a, b, p));
         } catch(err) {
           this.log.error('computeKey failed (invalid DH public value)', err, {g_a_length: g_a?.length});
           await instance.hangUp('phoneCallDiscardReasonDisconnect');
@@ -332,6 +341,20 @@ export class CallsController extends EventListenerBase<{
         instance.encryptionKey = key;
         instance.joinCall();
 
+        break;
+      }
+
+      case 'phoneCallWaiting': {
+        if(!instance) {
+          break;
+        }
+
+        const wasReceived = !!(instance.call as PhoneCall.phoneCallWaiting).receive_date;
+        instance.setPhoneCall(call);
+        // The first of the callee's devices has got the call: from now on it rings.
+        if(call.receive_date && !wasReceived && instance.isOutgoing && instance.connectionState === CALL_STATE.PENDING) {
+          instance.setHangUpTimeout(CALL_RING_TIMEOUT, 'phoneCallDiscardReasonMissed');
+        }
         break;
       }
 
@@ -404,19 +427,14 @@ export class CallsController extends EventListenerBase<{
 
   private discardAllOnUnload() {
     for(const instance of this.instances.values()) {
-      const state = instance.connectionState;
       if(!this.isEndedByUnload(instance)) {
         continue;
       }
 
-      // Desktop reports an unanswered outgoing call as missed when we hang up.
-      const reason = state === CALL_STATE.PENDING || state === CALL_STATE.REQUESTING ?
-        'phoneCallDiscardReasonMissed' :
-        'phoneCallDiscardReasonHangup';
       void instance.managers.appCallsManager.discardCall(
         instance.id,
         instance.duration,
-        {_: reason},
+        {_: getHangUpReason(instance)},
         instance.isSharingVideo || instance.isSharingScreen
       ).catch(noop);
     }
@@ -459,6 +477,16 @@ export class CallsController extends EventListenerBase<{
       ...rest
     });
 
+    let isMicrophoneUnavailable = false;
+    call.addEventListener('startMediaError', (streamType) => {
+      isMicrophoneUnavailable ||= streamType === 'audio';
+      toastNew({
+        langPackKey: streamType === 'audio' ?
+          'CallSettings.MicrophoneUnavailable' :
+          isMicrophoneUnavailable ? 'NoCameraMicrophoneAccess' : 'CallSettings.CameraUnavailable'
+      });
+    });
+
     call.addEventListener('state', (state) => {
       const currentCall = this.currentCall;
       if(state === CALL_STATE.CLOSED) {
@@ -475,7 +503,7 @@ export class CallsController extends EventListenerBase<{
 
       const hasConnected = call.connectedAt !== undefined;
       if(state === CALL_STATE.EXCHANGING_KEYS || (state === CALL_STATE.CONNECTING && hasConnected)) {
-        call.setHangUpTimeout(CALL_REQUEST_TIMEOUT, 'phoneCallDiscardReasonDisconnect');
+        call.setHangUpTimeout(CALL_CONNECT_TIMEOUT, 'phoneCallDiscardReasonDisconnect');
       } else {
         call.clearHangUpTimeout();
       }
@@ -633,7 +661,7 @@ export class CallsController extends EventListenerBase<{
       const phoneCall = await managers.appCallsManager.requestCall(
         userId,
         call.protocol,
-        dh.g_a_hash,
+        dh.g_a_hash!,
         isVideo && video_calls_available
       );
       if(call.isClosing) {
@@ -642,7 +670,7 @@ export class CallsController extends EventListenerBase<{
           await managers.appCallsManager.discardCall(
             phoneCall.id,
             0,
-            {_: 'phoneCallDiscardReasonHangup'},
+            {_: 'phoneCallDiscardReasonMissed'},
             isVideo && video_calls_available
           );
         }
@@ -652,16 +680,10 @@ export class CallsController extends EventListenerBase<{
       call.dh = dh;
       call.overrideConnectionState(CALL_STATE.PENDING);
       call.setPhoneCall(phoneCall);
-      call.setHangUpTimeout(CALL_REQUEST_TIMEOUT, 'phoneCallDiscardReasonHangup');
+      const isRinging = !!(phoneCall as PhoneCall.phoneCallWaiting).receive_date;
+      call.setHangUpTimeout(isRinging ? CALL_RING_TIMEOUT : CALL_RECEIVE_TIMEOUT, 'phoneCallDiscardReasonMissed');
     } catch(err) {
-      this.log.error('outgoing call DH/setup error', err);
-      if(!call.isClosing) {
-        try {
-          await call.hangUp('phoneCallDiscardReasonHangup');
-        } catch(hangUpError) {
-          this.log.error('outgoing call cleanup failed', hangUpError);
-        }
-      }
+      await call.failRequest('request call', err);
     }
   }
 
@@ -685,7 +707,7 @@ export class CallsController extends EventListenerBase<{
     slug: string,
     media: CallMedia = {muted: instance.isMuted, video: instance.isSharingVideo},
     started?: boolean,
-    screen: ScreenCaptureTransfer = started ? undefined : ScreenCaptureTransfer.cloneOf(instance.screenCaptureStream)
+    screen: ScreenCaptureTransfer | undefined = started ? undefined : ScreenCaptureTransfer.cloneOf(instance.screenCaptureStream)
   ): Promise<void> {
     this.log('migrateToConference', instance.id);
 
@@ -776,11 +798,11 @@ export class CallsController extends EventListenerBase<{
 
     const account = getCallAccountOf(instance);
     const announcedMuted = instance.isMuted;
-    let conference: GroupCallInstance;
-    let link: string;
-    let stopFollowing: () => void;
+    let conference: GroupCallInstance | undefined;
+    let link: string | undefined;
+    let stopFollowing: (() => void) | undefined;
     // * the 1-on-1 closing while the conference is prepared takes the conference with it at once (it has no control on screen to stop its microphone) and stops the waits for it and its link; a start under way is abandoned
-    let dropping: Promise<void>;
+    let dropping: Promise<void> | undefined;
     let onCallClosed: () => void;
     const callClosed = new Promise<void>((resolve) => onCallClosed = resolve);
     const startAbort = new AbortController();
@@ -807,7 +829,7 @@ export class CallsController extends EventListenerBase<{
         unpublished: true,
         signal: startAbort.signal
       });
-      conference = await Promise.race([starting, callClosed.then((): GroupCallInstance => undefined)]);
+      conference = await Promise.race([starting, callClosed.then((): GroupCallInstance | undefined => undefined)]);
       if(!conference) {
         starting.then((late) => this.dropUnusedConference(late), (): void => undefined);
       } else {
@@ -816,12 +838,14 @@ export class CallsController extends EventListenerBase<{
       }
       onCallState();
 
-      link = (conference.groupCall as GroupCall.groupCall)?.invite_link;
-      if(!link && !instance.isClosing) {
-        link = await Promise.race([
-          account.managers.appGroupCallsManager.exportGroupCallInvite(conference.id),
-          callClosed.then((): string => undefined)
-        ]);
+      if(conference) {
+        link = (conference.groupCall as GroupCall.groupCall)?.invite_link;
+        if(!link && !instance.isClosing) {
+          link = await Promise.race([
+            account.managers.appGroupCallsManager.exportGroupCallInvite(conference.id),
+            callClosed.then((): string | undefined => undefined)
+          ]);
+        }
       }
     } catch(err) {
       this.log.error('upgradeToConference: conference start failed', err);
@@ -839,7 +863,7 @@ export class CallsController extends EventListenerBase<{
     const migratedAway = this.migratedAwayCalls.has(instance);
     // * the conference closing while its link was pending leaves nothing to hand over to: the 1-on-1 is not discarded
     const conferenceGone = !conference || conference.isClosing;
-    if(!slug || instance.isClosing || migratedAway || conferenceGone) {
+    if(!slug || !link || !conference || instance.isClosing || migratedAway || conferenceGone) {
       stopFollowing?.();
       const reason = migratedAway ? 'CALL_MIGRATED' :
         instance.isClosing ? 'CALL_ENDED' :
@@ -858,7 +882,7 @@ export class CallsController extends EventListenerBase<{
 
     // * the commit: the 1-on-1 ends as a handoff, without end tone, "call ended" or rating, and the conference goes on with the media as the user left them
     const media: CallMedia = {muted: instance.isMuted, video: instance.isSharingVideo};
-    stopFollowing();
+    stopFollowing?.();
 
     const callId = instance.id;
     const handoff: ConferenceHandoff = {slug};

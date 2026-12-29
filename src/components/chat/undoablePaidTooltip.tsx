@@ -74,13 +74,18 @@ export default function showUndoablePaidTooltip(props: {
     const circumference = radius * 2 * Math.PI;
 
     const countdown = new AnimatedCounter({reverse: false});
-    createEffect(() => countdown.setCount(secondsLeft()));
+    createEffect(() => {
+      const value = secondsLeft();
+      if(value !== undefined) countdown.setCount(value);
+    });
 
     const {hide} = showChatToast({
       animation: 'fade',
       // the undo countdown outlives a chat switch — the send can still be aborted
       closeOnPeerChange: false,
       class: classNames('paid-reaction-tooltip', props.wider && 'paid-reaction-tooltip--a-little-wider'),
+      // and the popup that sent the media closes right after
+      outlivesPopups: true,
       title: title.element,
       textElement: subtitle.element,
       rightElement: (

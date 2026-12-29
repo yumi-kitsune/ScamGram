@@ -1,6 +1,8 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {readFileSync} from 'node:fs';
 import {parseAst, transformWithOxc} from 'vite';
 import getPdfJailHtml from '@components/pdfViewer/jail';
+import {transformForHot} from '../../scripts/hot-module-transform.mjs';
 import {IMAGE_LEFT_OUT_WARNING, IMAGE_UNDECODED_WARNING} from '@components/pdfViewer/assets';
 
 const FRAME = 'src/components/pdfViewer/frame.ts';
@@ -16,23 +18,33 @@ describe('PDF viewer frame code', () => {
     expect(source).not.toMatch(/\bimport\s*\(|\bimport\.meta\b/);
   });
 
+  test('the dev server adds nothing to the function, an edit of it reloads the page', async() => {
+    const {code} = await transformWithOxc(readFileSync(FRAME, 'utf8'), FRAME, {lang: 'ts'});
+    const served: string = transformForHot(readFileSync(FRAME, 'utf8'), code, {lang: 'ts', accepts: true})!;
+    expect(served.startsWith(code)).toBe(true);
+    expect(served.slice(code.length)).toContain('import.meta.hot.accept(() => __hotReload(');
+  });
+
   test('the inline script is the only one the frame lets run, by its hash', async() => {
     const jail = new DOMParser().parseFromString(await getPdfJailHtml('Report "Q3" & <more>.pdf', '0f1e2d3c'), 'text/html');
-    expect(jail.querySelector('meta[http-equiv="Content-Security-Policy"]').getAttribute('content')).toBe(`frame-src 'none'`);
+    expect(jail.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content')).toBe(`frame-src 'none'`);
 
     const frame = jail.querySelector('iframe');
-    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
-    expect(frame.getAttribute('title')).toBe('Report "Q3" & <more>.pdf');
+    expect(frame).not.toBeNull();
+    expect(frame!.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frame!.getAttribute('title')).toBe('Report "Q3" & <more>.pdf');
 
-    const inner = new DOMParser().parseFromString(frame.getAttribute('srcdoc'), 'text/html');
-    const csp = inner.querySelector('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
-    const script = inner.querySelector('script').textContent;
+    const srcdoc = frame!.getAttribute('srcdoc');
+    expect(srcdoc).not.toBeNull();
+    const inner = new DOMParser().parseFromString(srcdoc!, 'text/html');
+    const csp = inner.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content');
+    const script = inner.querySelector('script')!.textContent;
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(script));
     expect(csp).toContain(`script-src 'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}' blob:`);
     expect(csp).toContain(`default-src 'none'`);
     expect(csp).not.toContain(`'unsafe-eval'`);
 
-    expect(inner.querySelector('meta[name="viewer-token"]').getAttribute('content')).toBe('0f1e2d3c');
+    expect(inner.querySelector('meta[name="viewer-token"]')?.getAttribute('content')).toBe('0f1e2d3c');
     expect(script).not.toContain('0f1e2d3c');
   });
 
@@ -54,7 +66,9 @@ describe('PDF viewer frame code', () => {
   });
 
   test('the app\'s own policy, which both frames hold too, lets the viewer run', () => {
-    const csp = readFileSync('index.html', 'utf8').match(/http-equiv="Content-Security-Policy" content="([^"]*)"/)[1];
+    const match = readFileSync('index.html', 'utf8').match(/http-equiv="Content-Security-Policy" content="([^"]*)"/);
+    expect(match).not.toBeNull();
+    const csp = match![1];
     const directives = new Map(csp.split(';').map((directive) => {
       const [name, ...values] = directive.trim().split(/\s+/);
       return [name, values];

@@ -128,9 +128,13 @@ export async function ensureWalletKey(
   }));
 
   try {
-    await session.restoreFromWords(words, status);
-  } finally {
-    words.fill('');
+    await session.restoreFromWords(words, status).finally(() => words.fill(''));
+  } catch(err) {
+    if((err as any)?.type !== 'WALLET_PHRASE_OUTDATED') throw err;
+    // * the backup keeps the phrase from before a key update: only the words themselves lead further
+    const {showWalletError} = await import('@components/wallet/alerts');
+    await showWalletError(err, 'Wallet.Restore.ErrorTitle');
+    throw Object.assign(walletError('WALLET_KEY_MISSING'), {handled: true});
   }
 
   mode = await store.refreshDeviceMode();
@@ -268,7 +272,7 @@ function settleSendOutcome(outcome: WalletSendOutcome) {
  * `onAnswer` settles the row then, or, before the row exists, keeps the answer for `add`.
  */
 function createPendingRow(store: WalletStore) {
-  let pending: WalletPendingTransfer, lateAnswer: WalletSubmissionAnswer;
+  let pending: WalletPendingTransfer | undefined, lateAnswer: WalletSubmissionAnswer | undefined;
   return {
     onAnswer: (answer: WalletSubmissionAnswer) => {
       if(!pending) {
@@ -281,19 +285,20 @@ function createPendingRow(store: WalletStore) {
     },
     add: (
       outcome: WalletSendOutcome,
-      answer: WalletSubmissionAnswer,
+      answer: WalletSubmissionAnswer | undefined,
       fields: Pick<WalletPendingTransfer, 'nanograms' | 'userId' | 'address' | 'comment' | 'gasless' | 'sendAll' | 'nft'>
     ) => {
       const settled = answer || lateAnswer;
-      store.pending.add(pending = {
+      const transfer: WalletPendingTransfer = {
         ...fields,
         id: outcome.result.operationId,
         date: Date.now(),
         msgHash: settled?.outcome === 'accepted' ? settled.sent.msgHash : undefined,
         failed: settled?.outcome === 'rejected' || undefined,
         draftRandomId: outcome.draftRandomId
-      });
-      return {pending, accepted: settled?.outcome === 'accepted'};
+      };
+      store.pending.add(pending = transfer);
+      return {pending: transfer, accepted: settled?.outcome === 'accepted'};
     }
   };
 }
@@ -492,9 +497,12 @@ async function loadTooFreshText() {
 
 export async function toastWalletError(error: any) {
   if(TOO_FRESH_REGEXP.test(String(error?.type || ''))) {
-    const [langPackKey, langPackArguments] = (await loadTooFreshText())(error);
-    toastNew({langPackKey, langPackArguments});
-    return;
+    const text = (await loadTooFreshText())(error);
+    if(text) {
+      const [langPackKey, langPackArguments] = text;
+      toastNew({langPackKey, langPackArguments});
+      return;
+    }
   }
 
   toastNew({langPackKey: getWalletErrorLangKey(error)});

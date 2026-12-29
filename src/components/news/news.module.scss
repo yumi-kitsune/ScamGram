@@ -25,6 +25,7 @@ $two-columns-from: 48rem;
 }
 
 .host {
+  --news-bars-transition: var(--transition-standard-in);
   position: absolute;
   inset: 0;
   z-index: 2;
@@ -32,12 +33,13 @@ $two-columns-from: 48rem;
 }
 
 .hostHidden {
+  --news-bars-transition: 0s;
   visibility: hidden;
 }
 
 .island {
   position: absolute;
-  inset-block: 0;
+  inset-block: var(--topbar-floating-height) 0;
   inset-inline: $column-center-docked-shift;
 
   @include respond-to(floating-left-sidebar) {
@@ -51,6 +53,7 @@ $two-columns-from: 48rem;
   overflow: hidden;
   pointer-events: auto;
   border-radius: var(--main-column-border-radius);
+  // The scroller fades and zooms itself as News switches views: the wallpaper must not show through meanwhile.
   background-color: var(--surface-color);
   box-shadow: var(--column-box-shadow);
   transform-origin: center;
@@ -81,17 +84,33 @@ $two-columns-from: 48rem;
   visibility: inherit;
   opacity: 1;
   transform: none;
-  transition: opacity var(--transition-standard-in), transform var(--transition-standard-in), visibility 0s;
 
-  @include animation-level-global(0) {
-    transition: none;
-  }
+  @include animation-level-transition(
+    opacity var(--transition-standard-in),
+    transform var(--transition-standard-in),
+    top var(--news-bars-transition),
+    visibility 0s,
+    $global: true
+  );
 }
 
 .islandContent {
+  @include end-column-widths;
+
   position: absolute;
   inset: 0;
   container: news-island / inline-size;
+
+  // The island itself reaches the screen's edges here, so the bars stand on it.
+  @include respond-to(handhelds) {
+    top: var(--topbar-floating-height);
+
+    .islandOpen & {
+      @include animation-level-global(2) {
+        transition: top var(--news-bars-transition);
+      }
+    }
+  }
 }
 
 // The media viewer reads both lengths in pixels to match the header mask.
@@ -321,6 +340,8 @@ $tiny-header-solid: $narrow-header-solid + $tabs-row;
 .scrollable {
   height: 100%;
   container: news-feed / inline-size;
+  // An opaque scroller lets Chromium reuse the feed's tiles as they move over the wallpaper.
+  background-color: var(--surface-color);
   scroll-padding-top: var(--news-header-height, 0px);
 }
 
@@ -778,6 +799,10 @@ $media-max-height: $attachment-max-height;
 
 .postMediaOpen {
   cursor: zoom-in;
+
+  &:global(.media-video-mini) {
+    cursor: pointer;
+  }
 }
 
 .mediaContain,
@@ -797,6 +822,18 @@ $media-max-height: $attachment-max-height;
   height: 100%;
   aspect-ratio: var(--ratio);
   transform: translateX(-50%);
+}
+
+.postMediaSingle:global(.ckin__fullscreen) {
+  margin: 0;
+
+  > .mediaContain {
+    width: 100%;
+  }
+
+  > .mediaBackdrop {
+    display: none;
+  }
 }
 
 .mediaCover,

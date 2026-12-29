@@ -15,6 +15,7 @@ import EmojiTab from '@components/emoticonsDropdown/tabs/emoji';
 import InputField from '@components/inputField';
 import Row from '@components/rowTsx';
 import Section from '@components/section';
+import toastError from '@components/toastError';
 import {wrapSolidComponent} from '@helpers/solid/wrapSolidComponent';
 import {wrapTopicIcon} from '@components/wrappers/messageActionTextNewUnsafe';
 import {useSuperTab} from '@components/solidJsTabs/superTabProvider';
@@ -34,8 +35,8 @@ const EditTopic: Component = () => {
   const {peerId, threadId} = tab.payload;
 
   let colorIndex = 0;
-  let topic: Topic;
-  let originalTopic: ForumTopic.forumTopic;
+  let topic: Topic | undefined;
+  let originalTopic: ForumTopic.forumTopic | undefined;
   let iconDiv: HTMLElement;
   let emojiElement: HTMLElement;
   let confirmBtn: HTMLButtonElement;
@@ -44,7 +45,7 @@ const EditTopic: Component = () => {
   const validate = () => {
     let isChanged = nameInputField.isValidToChange();
     if(!isChanged && originalTopic) {
-      isChanged = topic.icon_emoji_id !== originalTopic.icon_emoji_id;
+      isChanged = topic?.icon_emoji_id !== originalTopic.icon_emoji_id;
     }
 
     confirmBtn.classList.toggle('hide', !isChanged);
@@ -65,7 +66,7 @@ const EditTopic: Component = () => {
 
     if(isMainIcon) {
       const newTopic: Topic = {
-        id: topic?.id,
+        id: topic?.id ?? 0,
         icon_color: TOPIC_COLORS[colorIndex],
         title: getAbbreviation(title, true).text || 'A',
         icon_emoji_id: iconEmojiId
@@ -90,8 +91,11 @@ const EditTopic: Component = () => {
       validate();
     }
 
+    const currentTopic = topic;
+    if(!currentTopic) return;
+
     const el = await wrapTopicIcon({
-      topic: isMainIcon ? topic : {...topic, icon_emoji_id: undefined},
+      topic: isMainIcon ? currentTopic : {...currentTopic, icon_emoji_id: undefined},
       customEmojiSize: mediaSize,
       middleware: tab.middlewareHelper.get()
     });
@@ -151,7 +155,7 @@ const EditTopic: Component = () => {
       }
 
       !threadId && attachClickEvent(iconDiv, () => {
-        if(topic.icon_emoji_id) {
+        if(topic?.icon_emoji_id) {
           return;
         }
 
@@ -188,7 +192,7 @@ const EditTopic: Component = () => {
             peerId,
             topicId: threadId,
             title: nameInputField.value,
-            iconEmojiId: topic.icon_emoji_id || 0
+            iconEmojiId: topic?.icon_emoji_id || 0
           }).then(() => {
             tab.close();
           }).catch((err) => {
@@ -199,7 +203,7 @@ const EditTopic: Component = () => {
           tab.managers.appMessagesManager.createForumTopic({
             peerId,
             iconColor: TOPIC_COLORS[colorIndex],
-            iconEmojiId: topic.icon_emoji_id,
+            iconEmojiId: topic?.icon_emoji_id,
             title: nameInputField.value
           }).then((threadId) => {
             tab.close();
@@ -246,7 +250,7 @@ const EditTopic: Component = () => {
         noRegularEmoji: true,
         mainSets: () => {
           return tab.managers.appStickersManager.getLocalStickerSet('inputStickerSetEmojiDefaultTopicIcons')
-          .then((messagesStickerSet) => messagesStickerSet.documents.map((doc) => doc.id));
+          .then((messagesStickerSet) => messagesStickerSet?.documents.map((doc) => doc.id) ?? []);
         },
         onClick: (emoji) => {
           emojiTab.setActive(!emoji.docId ? {emoji: undefined, docId: undefined} : emoji);
@@ -289,7 +293,7 @@ const EditTopic: Component = () => {
       sectionContent.replaceWith(emojiTab.container);
       tab.scrollable.append(section);
     } else {
-      const hiddenSignal = createSignal(!(topic as ForumTopic.forumTopic).pFlags.hidden);
+      const hiddenSignal = createSignal(!originalTopic?.pFlags.hidden);
       const [busy, setBusy] = createSignal(false);
       const section = wrapSolidComponent(() => (
         <Section caption="EditTopicHideInfo">
@@ -307,7 +311,10 @@ const EditTopic: Component = () => {
                   });
 
                   setBusy(true);
-                  promise.finally(() => setBusy(false));
+                  promise.catch((err: ApiError) => {
+                    hiddenSignal[1](!checked);
+                    toastError(err, 'hide topic error', tab.managers);
+                  }).finally(() => setBusy(false));
                 }}
               />
             </Row.CheckboxFieldToggle>

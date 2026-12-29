@@ -10,17 +10,21 @@ import {Skeleton} from '@components/skeleton';
 import deferredPromise from '@helpers/cancellablePromise';
 import {copyTextToClipboard} from '@helpers/clipboard';
 import anchorCallback from '@helpers/dom/anchorCallback';
+import createStatusRegion from '@helpers/dom/createStatusRegion';
 import createContextMenu from '@helpers/dom/createContextMenu';
+import {hotListen} from '@helpers/hotModule';
 import {keepMe} from '@helpers/keepMe';
 import prepareTextWithEntitiesForCopying from '@helpers/prepareTextWithEntitiesForCopying';
 import createMiddleware from '@helpers/solid/createMiddleware';
 import {I18nTsx} from '@helpers/solid/i18n';
+import {i18n} from '@lib/langPack';
 import {requestRAF} from '@helpers/solid/requestRAF';
 import classNames from '@helpers/string/classNames';
 import {AiComposeTone} from '@layer';
 import {ComposeMessageWithAiArgs, ComposeMessageWithAiOkResultData} from '@lib/appManagers/aiTonesManager';
 import {LangPackKey} from '@lib/langPack';
 import {richMessageToPage} from '@lib/richMessage';
+import rootScope from '@lib/rootScope';
 import {useHotReloadGuard} from '@lib/solidjs/hotReloadGuard';
 import {children, createComputed, createEffect, createMemo, createReaction, createResource, createSignal, createUniqueId, For, JSX, Match, onCleanup, ParentProps, Show, Switch} from 'solid-js';
 import {Transition, TransitionGroup} from 'solid-transition-group';
@@ -100,8 +104,9 @@ export const CopyResultButton = () => {
 
 const MAX_CACHED_COMPOSED_MESSAGES = 50;
 export const cachedComposedMessages: Map<string, ComposeMessageWithAiOkResultData> = new Map();
+hotListen(import.meta.hot, rootScope, 'account_switched', () => cachedComposedMessages.clear());
 
-const getCachedComposedMessageKey = (args: ComposeMessageWithAiArgs): string => {
+const getCachedComposedMessageKey = (args: ComposeMessageWithAiArgs): string | undefined => {
   if(args.customPrompt) return undefined;
   try {
     return JSON.stringify(args);
@@ -118,7 +123,8 @@ const getCachedComposedMessage = (args: ComposeMessageWithAiArgs): ComposeMessag
 const setCachedComposedMessage = (key: string, data: ComposeMessageWithAiOkResultData) => {
   cachedComposedMessages.set(key, data);
   if(cachedComposedMessages.size > MAX_CACHED_COMPOSED_MESSAGES) {
-    cachedComposedMessages.delete(cachedComposedMessages.keys().next().value);
+    const oldestKey = cachedComposedMessages.keys().next().value;
+    if(oldestKey !== undefined) cachedComposedMessages.delete(oldestKey);
   }
 };
 
@@ -133,10 +139,11 @@ export const Result = (props: {
   overrideTitle?: JSX.Element;
   emojify?: boolean;
   onEmojify?: () => void;
+  emojifyRef?: (element: HTMLElement) => void;
   isAppearing?: boolean;
   useDiffText?: boolean;
   onPendingChange?: (pending: boolean) => void;
-  composeMessageWithAiArgs?: ComposeMessageWithAiArgs;
+  composeMessageWithAiArgs: ComposeMessageWithAiArgs;
 }) => {
   const {rootScope, toastNew, wrapRichText, showPremiumPopup} = useHotReloadGuard();
   const {
@@ -183,7 +190,7 @@ export const Result = (props: {
   });
   onCleanup(() => props.onPendingChange?.(false));
 
-  let scrollableRef: HTMLDivElement, scrollableContextRef: ScrollableContextValue;
+  let scrollableRef: HTMLDivElement | undefined, scrollableContextRef: ScrollableContextValue | undefined;
   const [skeletonHeight, setSkeletonHeight] = createSignal<number>();
 
   const isPremiumFloodError = createMemo(() => composedMessage.error instanceof ComposeError && composedMessage.error.isPremiumFlood);
@@ -221,16 +228,31 @@ export const Result = (props: {
     }
   });
 
+  const status = createStatusRegion();
+  createEffect(() => {
+    if(!popupContext.shown()) return;
+    const {state} = composedMessage;
+    // a kept result comes in place of another with no change of the state
+    if(state === 'ready') composedMessage();
+    const text = state === 'ready' ? i18n('AiEditor.Result') :
+      state !== 'errored' ? i18n('Loading') :
+        isPremiumFloodError() ? i18n('AiEditor.PremiumFlood', [document.createElement('span')]) : i18n('AiEditor.ComposeError');
+    // A live region is read out for what changes in it once it is in the page: a kept result is ready before that.
+    const timeout = setTimeout(() => status.replaceChildren(text));
+    onCleanup(() => clearTimeout(timeout));
+  });
+
   return (
     <>
       <div class={previewStyles.resultHeader}>
         <div class={previewStyles.resultTitleWrapper}>
+          {status}
           <Show when={props.overrideTitle} fallback={<I18nTsx key='AiEditor.Result' class={previewStyles.resultTitle} />}>
             {props.overrideTitle}
           </Show>
         </div>
         <Show when={props.onEmojify}>
-          <EmojifyCheckbox checked={props.emojify} onClick={props.onEmojify} />
+          <EmojifyCheckbox ref={props.emojifyRef} checked={!!props.emojify} onClick={() => props.onEmojify?.()} />
         </Show>
       </div>
       <div class={previewStyles.resultContent}>
@@ -264,6 +286,7 @@ export const Result = (props: {
                     )}
                     paddings={0}
                     displayTextDiff={props.useDiffText}
+                    unfoldQuotes
                     style={{'--padding-horizontal': '0px'}}
                   />
                 </Scrollable>
@@ -279,7 +302,7 @@ export const Result = (props: {
                   class={previewStyles.richTextScrollable}
                   withBorders='manual'
                 >
-                  <div class={classNames(previewStyles.richTextScrollableContent, previewStyles.nonInteractive)}>
+                  <div class={classNames(previewStyles.richTextScrollableContent, previewStyles.nonInteractive)} dir='auto'>
                     {wrapRichText(text.text, {entities: processEntities(text.entities), middleware: createMiddleware().get()})}
                   </div>
                 </Scrollable>
@@ -296,7 +319,7 @@ export const Result = (props: {
                     args={[
                       anchorCallback(() => {
                         popupContext?.hide();
-                        showPremiumPopup();
+                        showPremiumPopup({feature: 'ai_compose'});
                       })
                     ]}
                   />
@@ -330,7 +353,7 @@ type ToneProps = {
     onEdit?: () => void;
   };
   onClick: JSX.EventHandlerUnion<HTMLButtonElement, MouseEvent>;
-} & ({docId: DocId, icon?: never} | {docId?: never, icon: Icon});
+} & ({docId: DocId | undefined, icon?: never} | {docId?: never, icon: Icon});
 
 const TONE_ICON_SIZE = 30;
 
@@ -338,7 +361,7 @@ export const Tone = (props: ToneProps) => {
   const {rootScope} = useHotReloadGuard();
   const labelId = createUniqueId();
 
-  let button: HTMLButtonElement;
+  let button!: HTMLButtonElement;
 
   createEffect(() => {
     if(!props.withContextMenu) return;
@@ -385,7 +408,7 @@ export const Tone = (props: ToneProps) => {
     >
       <Show
         when={props.docId}
-        fallback={<IconTsx class={styles.toneIcon} icon={props.icon!} />}
+        fallback={props.icon && <IconTsx class={styles.toneIcon} icon={props.icon} />}
         keyed
       >
         {(docId) => (
@@ -405,6 +428,29 @@ export const Tone = (props: ToneProps) => {
     </button>
   );
 };
+
+export type ToneChoiceProps<T extends AiComposeTone | undefined = AiComposeTone> = {
+  tones: AiComposeTone[],
+  chosen: AiComposeTone | undefined,
+  onChoose: (tone: T) => void
+};
+
+/** The tones to choose one of: a title is its author's, in a direction of its own */
+export const ToneButtons = (props: ToneChoiceProps & {
+  contextMenu?: (tone: AiComposeTone) => ToneProps['withContextMenu']
+}) => (
+  <For each={props.tones}>
+    {(tone) => (
+      <Tone
+        docId={tone.emoji_id}
+        name={<span dir='auto'>{tone.title}</span>}
+        selected={tone === props.chosen}
+        onClick={() => props.onChoose(tone)}
+        withContextMenu={props.contextMenu?.(tone)}
+      />
+    )}
+  </For>
+);
 
 type CreateToneProps = {
   onCreate: (tone: AiComposeTone) => void;

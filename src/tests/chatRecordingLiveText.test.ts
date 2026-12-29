@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import '@/tests/mocks/chatInputIntegrationUi';
 import {describe, expect, test, vi} from 'vitest';
 import ChatRecording from '@components/chat/recording/chatRecording';
@@ -37,7 +38,9 @@ async function recordingWithLiveText(options: {active?: boolean, recordPaused?: 
   const node = {} as AudioNode;
   const afterStop: (() => void)[] = [];
   const input = {
-    chat: {type: 'chat', middlewareHelper: chatMiddleware},
+    chat: {type: 'chat', middlewareHelper: chatMiddleware, getMessageSendingParams: () => ({})},
+    getDictationTurn: () => 0,
+    isInputEmpty: () => true,
     canSendPlain: () => options.canSendPlain ?? true,
     inputContainer: document.createElement('div'),
     managers: {},
@@ -163,7 +166,7 @@ test.each([
 ] as const)('the recording bar\'s Send pressed, the recorder still flushing: the card\'s %s takes nothing over', async(_, action) => {
   const {recording, input, liveText, stopped, recorder} = await recordingWithLiveText();
   recorder.stop = vi.fn();
-  Object.assign(recording, {getRecordingElapsedMs: () => 60e3, stopPlayback: vi.fn()});
+  Object.assign(recording, {getRecordingElapsedMs: () => 60e3, stopPlayback: vi.fn(), stopVideoPlayback: vi.fn()});
   recording.handleSendButtonClick();
   expect(recorder.stop).toHaveBeenCalledOnce();
   liveText.options[action]('hello');

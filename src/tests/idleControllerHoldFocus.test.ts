@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {IdleController} from '@helpers/idleController';
 import settled from '@/tests/helpers/settled';
 
@@ -36,5 +37,21 @@ describe('idle controller: the app held out of sight', () => {
 
     release();
     expect(await settled(waiting)).toBe(true);
+  });
+
+  test('a lock lets go of who waits; who comes after waits for the focus still', async() => {
+    const idle = new IdleController();
+    // * the window may have the focus as it starts: it is left then
+    idle.isIdle = false;
+    idle.isIdle = true;
+    const waiting = idle.getFocusPromise();
+    expect(await settled(waiting)).toBe(false);
+    idle.dropFocusWaits();
+    expect(await settled(waiting)).toBe(true);
+
+    const after = idle.getFocusPromise();
+    expect(await settled(after)).toBe(false);
+    idle.isIdle = false;
+    expect(await settled(after)).toBe(true);
   });
 });

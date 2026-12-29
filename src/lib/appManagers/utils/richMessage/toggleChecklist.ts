@@ -1,6 +1,6 @@
 import {PageBlock, PageListItem, PageListOrderedItem, RichMessage} from '@layer';
 
-type ListItem = PageListItem | PageListOrderedItem;
+export type ListItem = PageListItem | PageListOrderedItem;
 type List = PageBlock.pageBlockList | PageBlock.pageBlockOrderedList;
 
 type UpdateResult<T> = {
@@ -12,7 +12,7 @@ function isList(block: PageBlock): block is List {
   return block._ === 'pageBlockList' || block._ === 'pageBlockOrderedList';
 }
 
-function hasItemBlocks(item: ListItem): item is PageListItem.pageListItemBlocks | PageListOrderedItem.pageListOrderedItemBlocks {
+export function hasItemBlocks(item: ListItem): item is PageListItem.pageListItemBlocks | PageListOrderedItem.pageListOrderedItemBlocks {
   return item._ === 'pageListItemBlocks' || item._ === 'pageListOrderedItemBlocks';
 }
 

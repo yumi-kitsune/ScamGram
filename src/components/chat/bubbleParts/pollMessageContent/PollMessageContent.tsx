@@ -8,12 +8,12 @@ import {useCreatePollLimits} from '@components/popups/createPoll/useCreatePollLi
 import {RemainingTime} from '@components/remainingTime';
 import ripple from '@components/ripple';
 import Space from '@components/space';
+import refuseScheduledAction from '@components/chat/refuseScheduledAction';
 import {toastNew} from '@components/toast';
 import PhotoTsx from '@components/wrappers/photoTsx';
 import VideoTsx from '@components/wrappers/videoTsx';
 import Modes from '@config/modes';
 import placeCaretAtEnd from '@helpers/dom/placeCaretAtEnd';
-import SuperIntersectionObserver from '@helpers/dom/superIntersectionObserver';
 import {keepMe} from '@helpers/keepMe';
 import mediaSizes from '@helpers/mediaSizes';
 import {attachHotClassName} from '@helpers/solid/classname';
@@ -76,7 +76,6 @@ export type PollMessageContentProps = {
   autoDownload?: ChatAutoDownloadSettings;
   lazyLoadQueue?: false | LazyLoadQueue;
   animationGroup?: AnimationItemGroup;
-  observer?: SuperIntersectionObserver;
   canSend: (rights: ChatRights) => Promise<boolean>;
   loadPromises: Promise<any>[];
   controls: Partial<PollMessageContentControls>;
@@ -86,7 +85,9 @@ export type PollMessageContentProps = {
 
 export type PollMessageContentControls = {
   openMediaViewer: (idx: number) => void;
-  highlightAnswer: (idx: number) => void;
+  /** The description's, the explanation's or an answer's media `openMediaViewer(idx)` shows. */
+  getMedia?: (idx: number) => AppMediaViewerStaticTargetType['media'];
+  highlightAnswer: (idx?: number | null) => void;
   highlightAnswerWithTimeout: (idx: number, timeout: number) => void;
 };
 
@@ -131,7 +132,9 @@ export const PollMessageContent =
     // * a radio group is one tab stop: the answer focused last, the first one before that (or once it is deleted)
     const [focusedOption, setFocusedOption] = createSignal<PollAnswer.pollAnswer>();
 
-    let inputField: InputField, answersElement: HTMLDivElement, footerElement: HTMLDivElement;
+    let inputField: InputField | undefined;
+    let answersElement!: HTMLDivElement;
+    let footerElement!: HTMLDivElement;
     let voteRestrictionExpiryTimeout: number;
     const elementByIndexMap = new Map<number, HTMLElement>();
 
@@ -240,6 +243,7 @@ export const PollMessageContent =
       hasSelectedSomething,
       isShowingResult,
       hasTypedNewOption,
+      isReadOnly,
       canShowAddOption,
       canShowCloseTimer,
       canShowViewResults,
@@ -292,6 +296,7 @@ export const PollMessageContent =
       wrappedAddOption
     } = usePollMutations({
       getOverridenMessage,
+      isRegularSurface: () => props.isRegularSurface,
       isShowingResult,
       initialIdxFromShuffledIdx,
       newOption,
@@ -340,21 +345,22 @@ export const PollMessageContent =
         options: new Map()
       };
 
-      if(descriptionPhoto() || descriptionVideo()) {
-        media.push(descriptionPhoto() || descriptionVideo());
+      const descMedia = descriptionPhoto() || descriptionVideo();
+      if(descMedia) {
+        media.push(descMedia);
         indexes.description = idxSeed++;
       }
 
-      if(explanationPhoto() || explanationVideo()) {
-        media.push(explanationPhoto() || explanationVideo());
+      const explMedia = explanationPhoto() || explanationVideo();
+      if(explMedia) {
+        media.push(explMedia);
         indexes.explanation = idxSeed++;
       }
 
       props.poll.answers.forEach((option, idx) => {
-        const photo = getPhotoForOption(idx);
-        const video = getVideoForOption(idx);
-        if(photo || video) {
-          media.push(photo || video);
+        const optionMedia = getPhotoForOption(idx) || getVideoForOption(idx);
+        if(optionMedia) {
+          media.push(optionMedia);
           indexes.options.set(idx, idxSeed++);
         }
       });
@@ -362,10 +368,12 @@ export const PollMessageContent =
       return {media, indexes};
     });
 
+    const refuseScheduled = () => refuseScheduledAction(props.message, 'ScheduledMessages.PollUnavailable');
+
     // * by the answer, not its place: the row of a deleted answer stays while it fades out, over the place another took
     const handleToggle = (option: Uint8Array) => {
       const index = findOptionIndex(option);
-      if(index === -1) {
+      if(index === -1 || refuseScheduled()) {
         return;
       }
 
@@ -403,9 +411,9 @@ export const PollMessageContent =
       if(!sliced) return;
 
       setNewOption(sliced.text ? sliced : {...sliced, attachment: undefined});
-      if(sliced.text.length < inputField?.value.length) {
-        inputField?.setValueSilently(sliced);
-        placeCaretAtEnd(inputField?.input, true);
+      if(inputField && sliced.text.length < inputField.value.length) {
+        inputField.setValueSilently(sliced);
+        placeCaretAtEnd(inputField.input, true);
       }
     });
 
@@ -441,19 +449,25 @@ export const PollMessageContent =
     });
 
     createEffect(() => {
-      if(!descriptionElement()) return;
-      attachSpoilerOverlay(descriptionElement(), props);
+      const el = descriptionElement();
+      if(!el) return;
+      attachSpoilerOverlay(el, props);
     });
 
+    const getMedia = (idx: number) => mediaViewerPayload().media[idx];
+    props.controls.getMedia = getMedia;
     props.controls.openMediaViewer = (idx: number) => {
-      const getTarget = (idx: number): AppMediaViewerStaticTargetType => ({
-        media: mediaViewerPayload().media[idx],
-        element: elementByIndexMap.get(idx)?.querySelector('.media-video, .media-photo'),
-        fromId: props.message.fromId,
-        timestamp: props.message.date,
-        peerId: props.message.peerId,
-        mid: props.message.mid
-      });
+      const getTarget = (idx: number): AppMediaViewerStaticTargetType => {
+        const element = elementByIndexMap.get(idx)?.querySelector<HTMLElement>('.media-video, .media-photo');
+        return {
+          media: getMedia(idx),
+          element: element!,
+          fromId: props.message.fromId ?? props.peerId,
+          timestamp: props.message.date,
+          peerId: props.message.peerId ?? props.peerId,
+          mid: props.message.mid
+        };
+      };
 
       new AppMediaViewerStatic().openMedia({
         allTargets: mediaViewerPayload().media.map((_, idx) => getTarget(idx)),
@@ -501,33 +515,38 @@ export const PollMessageContent =
             <div class={styles.pollDescriptionMedia} use:dataPollViewerIdx={[mediaViewerPayload().indexes.description, elementByIndexMap]}>
               <Switch>
                 <Match when={descriptionPhoto()}>
-                  <PhotoTsx
-                    photo={descriptionPhoto()}
-                    loadPromises={unwrap(props.loadPromises)}
-                    autoDownloadSize={props.autoDownload?.photo}
-                    lazyLoadQueue={unwrap(props.lazyLoadQueue)}
-                    uploadingFileName={props.uploadingFileNames?.description}
-                  />
+                  {(photo) => (
+                    <PhotoTsx
+                      photo={photo()}
+                      loadPromises={unwrap(props.loadPromises)}
+                      autoDownloadSize={props.autoDownload?.photo}
+                      lazyLoadQueue={unwrap(props.lazyLoadQueue)}
+                      uploadingFileName={props.uploadingFileNames?.description}
+                    />
+                  )}
                 </Match>
                 <Match when={descriptionVideo()}>
-                  <VideoTsx
-                    doc={descriptionVideo()}
-                    loadPromises={unwrap(props.loadPromises)}
-                    group={props.animationGroup}
-                    autoDownload={unwrap(props.autoDownload)}
-                    boxWidth={mediaSizes.active.regular.width}
-                    boxHeight={mediaSizes.active.regular.height}
-                    withPreview
-                    lazyLoadQueue={unwrap(props.lazyLoadQueue) || undefined}
-                    observer={unwrap(props.observer)}
-                    uploadingFileName={props.uploadingFileNames?.description}
-                  />
+                  {(video) => (
+                    <VideoTsx
+                      doc={video()}
+                      loadPromises={unwrap(props.loadPromises)}
+                      group={props.animationGroup}
+                      autoDownload={unwrap(props.autoDownload)}
+                      boxWidth={mediaSizes.active.regular.width}
+                      boxHeight={mediaSizes.active.regular.height}
+                      withPreview
+                      lazyLoadQueue={unwrap(props.lazyLoadQueue) || undefined}
+                      uploadingFileName={props.uploadingFileNames?.description}
+                    />
+                  )}
                 </Match>
                 <Match when={descriptionGeo()}>
-                  <GeoPreview
-                    class={styles.geo}
-                    geo={descriptionGeo()}
-                  />
+                  {(geo) => (
+                    <GeoPreview
+                      class={styles.geo}
+                      geo={geo()}
+                    />
+                  )}
                 </Match>
               </Switch>
             </div>
@@ -549,17 +568,17 @@ export const PollMessageContent =
           </div>
         </Show>
         <Show when={descriptionText()}>
-          <div ref={setDescriptionElement} class={styles.description}>
+          <div ref={setDescriptionElement} class={styles.description} dir="auto">
             <TranslatableMessageTsx
               peerId={props.peerId}
-              textWithEntities={{_: 'textWithEntities', text: descriptionText(), entities: unwrap(descriptionEntities())}}
+              textWithEntities={{_: 'textWithEntities', text: descriptionText(), entities: unwrap(descriptionEntities()) ?? []}}
               richTextOptions={{middleware: createMiddleware().get(), loadPromises: unwrap(props.loadPromises)}}
             />
           </div>
         </Show>
         <div class={styles.header}>
           <div class={styles.headerTitleContainer}>
-            <div class={styles.headerTitle} id={questionId}>
+            <div class={styles.headerTitle} id={questionId} dir="auto">
               <TranslatableMessageTsx
                 peerId={props.peerId}
                 textWithEntities={unwrap(question())}
@@ -583,8 +602,8 @@ export const PollMessageContent =
 
         <Show when={explanationToggled()}>
           <Explanation
-            text={props.results?.solution}
-            entities={props.results?.solution_entities}
+            text={props.results?.solution ?? ''}
+            entities={props.results?.solution_entities ?? []}
             photo={explanationPhoto()}
             video={explanationVideo()}
             document={explanationDocument()}
@@ -619,6 +638,7 @@ export const PollMessageContent =
                     initialIdx={initialIdx()}
                     result={getResultForOption(initialIdx())}
                     voteRestricted={!!activeVoteRestriction()}
+                    readOnly={isReadOnly()}
                     isPendingVote={delayedSendVotePending()}
                     votePending={sendVoteMutation.isPending()}
                     hideResults={hideResults()}
@@ -641,7 +661,10 @@ export const PollMessageContent =
               onPartialChange={handleNewOptionChanged}
               onEnter={wrappedAddOption}
               active={isAddingNewOptionActive()}
-              onActiveChange={setIsAddingNewOptionActive}
+              onActiveChange={(active) => {
+                if(active && refuseScheduled()) return;
+                setIsAddingNewOptionActive(active);
+              }}
               isPending={addOptionMutation.isPending()}
             />
           </div>
@@ -688,7 +711,7 @@ export const PollMessageContent =
                 <Match when={hasTypedNewOption() && !isShowingResult()}>
                   <I18nTsx key='Save' />
                 </Match>
-                <Match when={isShowingResult()}>
+                <Match when={isShowingResult() || isReadOnly()}>
                   <PollVotes
                     votersCount={votersCount()}
                     closed={closed()}

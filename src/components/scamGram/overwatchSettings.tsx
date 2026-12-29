@@ -8,8 +8,8 @@ import {i18n, type LangPackKey} from '@lib/langPack';
 import {getOverwatchSettings, resetOverwatchSeen, setOverwatchEnabled, subscribeOverwatch} from '@lib/scamGram/overwatch';
 
 export default function OverwatchSettings(props: {title: LangPackKey, resetTitle: LangPackKey}) {
-  const enabled = createSignal(getOverwatchSettings()?.enabled);
-  const refresh = () => enabled[1](getOverwatchSettings()?.enabled);
+  const [settings, setSettings] = createSignal(getOverwatchSettings());
+  const refresh = () => setSettings(getOverwatchSettings());
   const [busy, setBusy] = createSignal(false);
   const unsubscribe = subscribeOverwatch(refresh);
   let active = true;
@@ -40,8 +40,8 @@ export default function OverwatchSettings(props: {title: LangPackKey, resetTitle
         <Row.CheckboxFieldToggle>
           <CheckboxFieldTsx
             toggle
-            signal={enabled}
-            disabled={enabled[0]() === undefined || busy()}
+            checked={settings()?.enabled}
+            disabled={!settings() || busy()}
             onChange={(checked) => save(() => setOverwatchEnabled(checked))}
           />
         </Row.CheckboxFieldToggle>
@@ -50,7 +50,7 @@ export default function OverwatchSettings(props: {title: LangPackKey, resetTitle
       <Button
         primaryTransparent
         text={props.resetTitle}
-        disabled={enabled[0]() === undefined || busy()}
+        disabled={!settings() || busy()}
         onClick={() => save(resetOverwatchSeen, true)}
       />
     </Section>

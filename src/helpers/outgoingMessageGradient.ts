@@ -19,6 +19,8 @@ const RENDERING_PROPERTY = '--message-out-gradient-rendering';
 // * compositor's even when it draws nothing
 const DISPLAY_PROPERTY = '--message-out-gradient-display';
 const NEXT_DISPLAY_PROPERTY = '--message-out-gradient-next-display';
+// * a bubble's own pieces are fixed to the chat's frame: a contained bubble would be their frame instead
+const CONTAIN_PROPERTY = '--message-out-gradient-contain';
 // * a bubble of a gradient paints its own colour under its piece of it, in the piece's clip, and not itself: the
 // * colour of the bubble stood out as a rim where the compositor cut the piece a pixel short of what the bubble painted
 const CONTENT_BACKGROUND_PROPERTY = '--message-out-gradient-content-background';
@@ -207,7 +209,7 @@ export function getOutgoingMessageGradient(colors: number[] | undefined, animate
 
   const freeform = animated && getOutgoingMessageFreeformColors(colors, textColor);
   const vertical = !freeform && getOutgoingMessageGradientColors(colors, textColor);
-  const gradient: OutgoingMessageGradient = freeform ?
+  const gradient: OutgoingMessageGradient | undefined = freeform ?
     {colors: freeform, freeform: {textColor}, solid: getSolidColor(freeform, true, textColor)} :
     vertical ? {colors: vertical, solid: getSolidColor(vertical, false, textColor)} : undefined;
   gradients.set(key, gradient);
@@ -236,8 +238,8 @@ const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 // * fflate deflates the pictures, and comes on its own, not in the app's start: the chat list it starts with has no
 // * bubbles. It is fetched once a gradient is applied, or soon after a theme without one (a chat's own theme may have
 // * one), and a gradient applied before it is here is applied as it comes
-let zlibSync: typeof ZlibSync;
-let deflateLoading: Promise<void>;
+let zlibSync: typeof ZlibSync | undefined;
+let deflateLoading: Promise<void> | undefined;
 function loadDeflate() {
   return deflateLoading ??= import('fflate').then((fflate) => {
     zlibSync = fflate.zlibSync;
@@ -270,7 +272,7 @@ function makePicture(width: number, height: number, pixels: Uint8ClampedArray) {
   headerView.setUint32(0, width);
   headerView.setUint32(4, height);
   header.set([8, 2], 8);
-  const chunks: [string, Uint8Array][] = [['IHDR', header], ['IDAT', zlibSync(rows)], ['IEND', new Uint8Array(0)]];
+  const chunks: [string, Uint8Array][] = [['IHDR', header], ['IDAT', zlibSync!(rows)], ['IEND', new Uint8Array(0)]];
   const bytes = new Uint8Array(chunks.reduce((size, [, data]) => size + 12 + data.length, PNG_SIGNATURE.length));
   const view = new DataView(bytes.buffer);
   bytes.set(PNG_SIGNATURE);
@@ -334,7 +336,7 @@ function toPixels(values: Float32Array, toWhole: (value: number, row: number) =>
 
 export function makeOutgoingMessageGradientImage(colors: ColorRgb[] | undefined) {
   const key = colors?.map(rgbaToHexa).join();
-  if(!key) {
+  if(!colors || !key) {
     return 'none';
   }
 
@@ -345,7 +347,7 @@ export function makeOutgoingMessageGradientImage(colors: ColorRgb[] | undefined)
 }
 
 function getFreeformKey({colors, freeform}: OutgoingMessageGradient) {
-  return [...colors, freeform.textColor].map(rgbaToHexa).join();
+  return (freeform ? [...colors, freeform.textColor] : colors).map(rgbaToHexa).join();
 }
 
 const freeformPixels = new Map<string, Uint8ClampedArray>();
@@ -455,6 +457,7 @@ export function applyOutgoingMessageGradient(element: HTMLElement, gradient: Out
   set(RENDERING_PROPERTY, gradient && !gradient.freeform ? NEAREST : SMOOTH);
   set(DISPLAY_PROPERTY, gradient ? 'block' : 'none');
   set(NEXT_DISPLAY_PROPERTY, gradient?.freeform ? 'block' : 'none');
+  set(CONTAIN_PROPERTY, gradient ? 'none' : 'layout style');
   // * `initial` is no value, and the bubble's own colour is taken instead
   set(CONTENT_BACKGROUND_PROPERTY, gradient ? 'transparent' : 'initial');
   set(UNDER_PROPERTY, gradient ? 'initial' : 'transparent');
@@ -465,7 +468,7 @@ export function applyOutgoingMessageGradient(element: HTMLElement, gradient: Out
 
 export function advanceOutgoingMessageGradient(frame: HTMLElement, duration: number) {
   // * the nearest theme's, read where it is set: a computed style would be worked out anew for a message just added
-  let element = frame;
+  let element: HTMLElement | null = frame;
   while(element && !element.style.getPropertyValue(FREEFORM_PROPERTY)) {
     element = element.parentElement;
   }

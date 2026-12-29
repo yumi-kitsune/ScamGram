@@ -4,6 +4,7 @@
  * https://github.com/morethanwords/tweb/blob/master/LICENSE
  */
 
+// @refresh skip: opening a request takes it off the queue, and closing it answers it, so an edit is not to do either again
 import {createSignal} from 'solid-js';
 import type {TonConnectSession} from '@layer';
 import type {WalletStatus, WalletTonConnectRequestAction} from '@appManagers/appWalletManager';
@@ -45,7 +46,7 @@ const MANIFEST_POLL_INTERVAL = 1500;
 const MANIFEST_TIMEOUT = 30e3;
 
 let busy = false;
-let current: string;
+let current: string | undefined;
 const queued: WalletTonConnectRequestAction[] = [];
 const pendingDisconnects: Set<string> = new Set();
 
@@ -87,7 +88,7 @@ async function showNextQueued() {
   if(!queued.length || !canShow()) return;
   const now = await getServerTime();
   if(!canShow()) return;
-  let next: WalletTonConnectRequestAction;
+  let next: WalletTonConnectRequestAction | undefined;
   while((next = queued.shift()) && next.expires <= now);
   if(next) {
     openRequest({sessionId: next.sessionId, msgId: next.msgId}, true);
@@ -197,10 +198,10 @@ async function connect(link: TonConnectLink) {
   const [notice, setNotice] = createSignal<LangPackKey>();
   const [error, setError] = createSignal<LangPackKey>();
   let session: TonConnectSession, connected = false, connecting = false, closed = false, manifestError: number, pollTimer: number;
-  const proof = link.request.proofPayload !== undefined;
+  const proof = link.request?.proofPayload !== undefined;
   const managers = ready.wallet.managers;
   // * known before the manifest is judged: a proof for its domain is never signed, and unknown means refused
-  const ownershipDomain = proof ? managers.appWalletManager.getTonConnectOwnershipDomain().catch((): string => undefined) : undefined;
+  const ownershipDomain = proof ? managers.appWalletManager.getTonConnectOwnershipDomain().catch((): undefined => undefined) : undefined;
 
   const stop = () => {
     clearTimeout(pollTimer);

@@ -8,7 +8,7 @@ import {DialogElement, DialogElementSize as DialogElementSize} from '@components
 import rootScope from '@lib/rootScope';
 import Scrollable from '@components/scrollable';
 import {FocusDirection} from '@helpers/fastSmoothScroll';
-import CheckboxField from '@components/checkboxField';
+import CheckboxField, {CheckboxFieldOptions} from '@components/checkboxField';
 import {i18n, LangPackKey} from '@lib/langPack';
 import findUpAttribute from '@helpers/dom/findUpAttribute';
 import {ROW_SELECTION_CHECKBOX_CLASS, ROW_SELECTION_MEDIA_CLASS, ROW_WITH_CHECKBOX_AND_MEDIA_CLASS} from '@components/rowFieldClasses';
@@ -21,6 +21,7 @@ import safeAssign from '@helpers/object/safeAssign';
 import {ReadingManagers} from '@lib/managers';
 import filterAsync from '@helpers/array/filterAsync';
 import getParticipantPeerId from '@appManagers/utils/chats/getParticipantPeerId';
+import {isParticipantCreator} from '@appManagers/utils/chats/isParticipantAdmin';
 import getChatMembersString from '@components/wrappers/getChatMembersString';
 import getUserStatusString from '@components/wrappers/getUserStatusString';
 import {ChannelParticipant, ChannelParticipantsFilter, ChannelsChannelParticipants, Chat, ChatFull, ChatParticipant, User} from '@layer';
@@ -63,11 +64,11 @@ export type FilterPeerTypeByFunc = (peer: ReturnType<AppPeersManager['getPeer']>
 export default class AppSelectPeers {
   public container = document.createElement('div');
   public list = hotReloadGuard.appDialogsManager.createChatList();
-  protected oldList: HTMLElement;
+  protected oldList: HTMLElement | undefined;
   // * the rows of a list live as long as it is on screen: one that a new search replaces stays
   // * there until the results are in, and rows torn down before that lose their layout in view
   private listMiddlewareHelper: MiddlewareHelper;
-  private oldListMiddlewareHelper: MiddlewareHelper;
+  private oldListMiddlewareHelper: MiddlewareHelper | undefined;
   public scrollable: Scrollable;
   public selectorSearch: SelectorSearch;
   public inputSearch: InputSearch;
@@ -79,13 +80,13 @@ export default class AppSelectPeers {
   public freezed = false;
 
   private folderId = 0;
-  private selectedFolderId: number;
+  private selectedFolderId: number | undefined;
   private offsetIndex = 0;
   private channelParticipantsSkipped: Set<PeerId> = new Set();
-  private promise: Promise<any>;
+  private promise: Promise<void> | undefined;
 
   private query = '';
-  private cachedContacts: PeerId[];
+  private cachedContacts: PeerId[] | undefined;
 
   private loadedWhat: Partial<{[k in 'dialogs' | 'archived' | 'contacts' | 'channelParticipants' | 'custom']: boolean}> = {};
 
@@ -108,7 +109,7 @@ export default class AppSelectPeers {
   private exceptSelf: boolean;
   private filterPeerTypeBy: IsPeerType[] | FilterPeerTypeByFunc;
   private channelParticipantsFilter: ChannelParticipantsFilter | ((q: string) => ChannelParticipantsFilter);
-  private channelParticipantsUpdateFilter: (participant: ChannelParticipant | ChatParticipant) => boolean;
+  private channelParticipantsUpdateFilter?: (participant: ChannelParticipant | ChatParticipant) => boolean;
   private channelParticipantsUpdatePeerId: PeerId;
   private meAsSaved: boolean;
   private onSelect: (peerId: PeerId, adding: boolean, e: MouseEvent) => MaybePromise<void | boolean>;
@@ -165,7 +166,7 @@ export default class AppSelectPeers {
   private limitCallback: () => void;
 
   private excludePeerIds: Set<PeerId>;
-  public getPeerIdFromKey: (key: string | PeerId) => PeerId;
+  public getPeerIdFromKey?: (key: string | PeerId) => PeerId;
   public heightContainer: HTMLElement;
 
   public children: Array<HTMLElement>;
@@ -341,7 +342,8 @@ export default class AppSelectPeers {
           return {peerId, userId, requirement, requiredStars: starsAmount, canManageDirectMessages};
         })).then((result) => {
           for(const {peerId, requirement, requiredStars, canManageDirectMessages} of result) {
-            this.starsAmountByPeer.set(peerId.toPeerId(false), +requiredStars || 0);
+            const stars = +(requiredStars ?? 0) || 0;
+            this.starsAmountByPeer.set(peerId.toPeerId(false), stars);
 
             const element = this.getElementByKey(peerId.toPeerId(false));
             if(!element) {
@@ -352,8 +354,8 @@ export default class AppSelectPeers {
               const lock = Icon('premium_lock', 'selector-premium-lock');
               element.append(lock);
               element.classList.add('is-premium-locked');
-            } else if(+requiredStars && !canManageDirectMessages) {
-              const starsAmount = formatNumber(+requiredStars, 1);
+            } else if(stars && !canManageDirectMessages) {
+              const starsAmount = formatNumber(stars, 1);
 
               const starsBadge = document.createElement('span');
               starsBadge.classList.add('stars-badge-base', 'dialog-stars-badge');
@@ -377,7 +379,7 @@ export default class AppSelectPeers {
 
     this.heightContainer = document.createElement('div');
     this.heightContainer.classList.add('selector-height-container');
-    let content!: HTMLElement, title: HTMLElement;
+    let content!: HTMLElement, title: HTMLElement | undefined;
     const container = wrapSolidComponent(() => (
       <Section
         class={classNames(
@@ -416,6 +418,7 @@ export default class AppSelectPeers {
       this.selectorSearch = new SelectorSearch({
         middlewareHelper: this.middlewareHelper,
         multiSelect: this.multiSelect !== 'disabled',
+        placeholder: this.placeholder,
         onInput: () => this.onInput(),
         onChipClick: (key) => {
           if(this.freezed) return;
@@ -445,7 +448,7 @@ export default class AppSelectPeers {
       cancelEvent(e);
       if(this.freezed) return;
 
-      let key: PeerId | string = target.dataset.peerId;
+      let key: PeerId | string = target.dataset.peerId!;
       key = key.isPeerId() ? key.toPeerId() : key;
 
       if(key.isPeerId() && target.classList.contains('is-premium-locked')) {
@@ -472,7 +475,7 @@ export default class AppSelectPeers {
         }
       }
 
-      const result = adding ? this.add({key}) : this.remove(key);
+      const result = adding ? this.add({key}) : this.multiSelect === 'enabled' && this.remove(key);
       if(!result) {
         return;
       }
@@ -506,7 +509,7 @@ export default class AppSelectPeers {
         findElement: (e) => findUpAttribute(e.target, 'data-peer-id') as HTMLElement,
         onOpen: (_e, _target) => {
           target = _target;
-          key = target.dataset.peerId;
+          key = target.dataset.peerId!;
           key = key.isPeerId() ? key.toPeerId() : key;
         },
         listenerSetter: this.listenerSetter,
@@ -521,12 +524,16 @@ export default class AppSelectPeers {
     this.appendTo.append(this.container);
 
     const onChatParticipant = (
-      participant: ChannelParticipant | ChatParticipant,
+      participant: ChannelParticipant | ChatParticipant | undefined,
       peerId: PeerId,
-      needAdd = this.channelParticipantsUpdateFilter(participant)
+      needAdd?: boolean
     ) => {
-      if(needAdd) {
+      needAdd ??= !!(participant && this.channelParticipantsUpdateFilter?.(participant));
+      if(needAdd && participant) {
+        // * a row says whether they own the chat: drawn anew when that has changed hands
+        const wasCreator = isParticipantCreator(this.participants.get(peerId));
         this.participants.set(peerId, participant);
+        if(wasCreator !== isParticipantCreator(participant)) this.deletePeerId(peerId);
       } else {
         this.participants.delete(peerId);
       }
@@ -544,6 +551,15 @@ export default class AppSelectPeers {
       }
 
       onChatParticipant(update.new_participant, update.user_id.toPeerId(false));
+    });
+
+    // * the member's rights are edited from what is kept here, and saved with their tag
+    if(this.channelParticipantsUpdateFilter) this.listenerSetter.add(rootScope)('chat_participant_rank', ({chatId, userId, rank}) => {
+      const peerId = userId.toPeerId(false);
+      const participant = this.participants.get(peerId);
+      if(participant && chatId.toPeerId(true) === (this.channelParticipantsUpdatePeerId ?? this.peerId)) {
+        this.participants.set(peerId, {...participant, rank: rank || undefined} as typeof participant);
+      }
     });
 
     if(
@@ -635,7 +651,8 @@ export default class AppSelectPeers {
 
   public deletePeerId(peerId: PeerId) {
     for(const list of [this.list, this.oldList, ...this.pendingLists]) {
-      const el = list?.querySelector(`[data-peer-id="${peerId}"]`);
+      // * the row itself: a row above can name the same peer in its subtitle
+      const el = list?.querySelector(`:scope > [data-peer-id="${peerId}"]`);
       const dialogElement = (el as any)?.dialogElement;
       if(dialogElement) {
         dialogElement.remove();
@@ -783,7 +800,7 @@ export default class AppSelectPeers {
       dialogs = dialogs.slice();
 
       if(this.chatRightsActions) {
-        dialogs = await filterAsync(dialogs, (d) => this.filterByRights(d.peerId));
+        dialogs = await filterAsync(dialogs, (d) => this.filterByRights(d.peerId!));
         if(!middleware()) {
           return;
         }
@@ -797,7 +814,7 @@ export default class AppSelectPeers {
       this.offsetIndex = newOffsetIndex;
     }
 
-    await this.renderResultsFunc(dialogs.map((dialog) => dialog.peerId));
+    await this.renderResultsFunc(dialogs.map((dialog) => dialog.peerId!));
 
     if(value.isEnd) {
       if(!this.loadedWhat.dialogs) {
@@ -834,6 +851,8 @@ export default class AppSelectPeers {
     } else if(this.chatRightsActions.every((action) => hasRights(peer as Chat.chat, action))) {
       return true;
     }
+
+    return false;
   }
 
   private canLoadContacts() {
@@ -850,7 +869,7 @@ export default class AppSelectPeers {
     if(!this.cachedContacts) {
       const {middleware} = this.getTempId('contacts');
       const promise = Promise.all([
-        isGlobalSearch ? this.managers.appUsersManager.getContactsPeerIds(this.query) : [],
+        isGlobalSearch ? this.managers.appUsersManager.getContactsPeerIds(this.query) : [] as PeerId[],
         this.query ? this.managers.appUsersManager.searchContacts(this.query) : undefined
       ]);
 
@@ -885,11 +904,12 @@ export default class AppSelectPeers {
       } else this.cachedContacts = cachedContacts.slice();
     }
 
+    const cachedContacts = this.cachedContacts;
     const pageCount = windowSize.height / 56 * 1.25 | 0;
-    const arr = this.cachedContacts.splice(0, pageCount);
+    const arr = cachedContacts.splice(0, pageCount);
     await this.renderResultsFunc(arr, undefined, 'contacts');
 
-    if(!this.cachedContacts.length) {
+    if(this.cachedContacts === cachedContacts && !cachedContacts.length) {
       this.loadedWhat.contacts = true;
     }
   }
@@ -1080,7 +1100,7 @@ export default class AppSelectPeers {
             description,
             hide
           }).then((container) => {
-            if(!middleware()) {
+            if(!middleware() || !container) {
               return;
             }
 
@@ -1100,7 +1120,7 @@ export default class AppSelectPeers {
     }
   };
 
-  private getMoreResults() {
+  private getMoreResults(): Promise<void> {
     if(this.promise) {
       return this.promise;
     }
@@ -1112,9 +1132,9 @@ export default class AppSelectPeers {
     }
 
     const middleware = this.middlewareHelperLoader.get();
-    const promise = this.promise = loadPromise.catch((err) => {
+    const promise: Promise<void> = this.promise = loadPromise.catch((err) => {
       console.error('get more result error', err);
-    }).then(() => {
+    }).then((): Promise<void> | void => {
       if(this.promise === promise) {
         this.promise = undefined;
       }
@@ -1154,7 +1174,7 @@ export default class AppSelectPeers {
 
     this.oldList.replaceWith(this.list);
     this.oldList = undefined;
-    this.oldListMiddlewareHelper.destroy();
+    this.oldListMiddlewareHelper?.destroy();
     this.oldListMiddlewareHelper = undefined;
   }
 
@@ -1217,7 +1237,7 @@ export default class AppSelectPeers {
         loadPromises: dialogLoadPromises
       });
       dialogElements.push(dialogElement);
-      const rowMiddleware = dialogElement.middlewareHelper.get();
+      const rowMiddleware = dialogElement.middlewareHelper?.get() ?? rowsMiddleware;
 
       if(this.getPeerIdFromKey) {
         dialogElement.container.dataset.peerId = key as any as string;
@@ -1236,7 +1256,7 @@ export default class AppSelectPeers {
         if(this.design === 'square') {
           checkbox.classList.add(ROW_SELECTION_CHECKBOX_CLASS);
         }
-        checkboxes.push({key, input: checkbox.querySelector('input')});
+        checkboxes.push({key, input: checkbox.querySelector('input')!});
         if(this.checkboxSide === 'right') {
           dom.containerEl.classList.add(ROW_WITH_CHECKBOX_CLASS);
           dom.containerEl.append(checkbox);
@@ -1246,7 +1266,7 @@ export default class AppSelectPeers {
       }
 
       const prepare = async() => {
-        let subtitleEl: HTMLElement | DocumentFragment;
+        let subtitleEl: HTMLElement | DocumentFragment | undefined;
         if(this.getSubtitleForElement) {
           subtitleEl = await this.getSubtitleForElement(key, rowMiddleware);
         }
@@ -1330,7 +1350,7 @@ export default class AppSelectPeers {
 
   public checkbox(
     selected?: boolean,
-    color: ConstructorParameters<typeof CheckboxField>[0]['color'] = 'secondary',
+    color: CheckboxFieldOptions['color'] = 'secondary',
     label?: HTMLElement | string
   ) {
     const checkboxField = new CheckboxField({
@@ -1341,7 +1361,7 @@ export default class AppSelectPeers {
       checkboxField.input.checked = selected;
     }
     if(typeof(label) === 'string') checkboxField.input.setAttribute('aria-label', label);
-    else labelControl(checkboxField.input, label);
+    else if(label) labelControl(checkboxField.input, label);
 
     return checkboxField.label;
   }
@@ -1395,10 +1415,6 @@ export default class AppSelectPeers {
   }
 
   public remove(key: PeerId | string, fireOnChange = true): boolean {
-    if(this.multiSelect !== 'enabled') {
-      return false;
-    }
-
     const onRemoved = () => {
       const removed = this.selected.delete(key);
       if(removed) {

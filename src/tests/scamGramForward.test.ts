@@ -28,7 +28,7 @@ describe('the listing topic in the forward picker', () => {
     dialogsStorage: {getForumTopicOrReload},
     appMessagesManager: {canSendToPeer}
   } as unknown as AppManagers;
-  const suggest = (messages: Message.message[]) => getScamForwardSuggestion(messages, myId, managers, ['send_plain', 'send_photos']);
+  const suggest = (messages: (Message.message | undefined)[]) => getScamForwardSuggestion(messages, myId, managers, ['send_plain', 'send_photos']);
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -41,7 +41,7 @@ describe('the listing topic in the forward picker', () => {
 
   it('uses the topic of the same sender across source chats, with rights for every kind of selected message', async() => {
     const load = suggest([message(sender), message(sender, {peerId: sender})]);
-    expect(await load(getMiddleware().get())).toEqual({peerId: -chatId, threadId, subtitle: '@scamtrackinglist'});
+    expect(await load?.(getMiddleware().get())).toEqual({peerId: -chatId, threadId, subtitle: '@scamtrackinglist'});
     expect(resolveUsername).toHaveBeenCalledWith('scamtrackinglist');
     expect(generateMessageId).toHaveBeenCalledWith(topicId, chatId);
     expect(getForumTopicOrReload).toHaveBeenCalledWith(-chatId, threadId);
@@ -57,16 +57,16 @@ describe('the listing topic in the forward picker', () => {
 
   it('omits the row for unlisted senders, closed pickers, unavailable topics and restricted forwards', async() => {
     const middleware = getMiddleware();
-    expect(await suggest([message(22)])(middleware.get())).toBeUndefined();
+    expect(await suggest([message(22)])!(middleware.get())).toBeUndefined();
     const closed = middleware.get();
     middleware.destroy();
-    expect(await suggest([message(sender)])(closed)).toBeUndefined();
+    expect(await suggest([message(sender)])!(closed)).toBeUndefined();
     expect(resolveUsername).not.toHaveBeenCalled();
 
     getForumTopicOrReload.mockResolvedValueOnce(undefined);
-    expect(await suggest([message(sender)])(getMiddleware().get())).toBeUndefined();
+    expect(await suggest([message(sender)])!(getMiddleware().get())).toBeUndefined();
     expect(canSendToPeer).not.toHaveBeenCalled();
     canSendToPeer.mockResolvedValueOnce(false);
-    expect(await suggest([message(sender)])(getMiddleware().get())).toBeUndefined();
+    expect(await suggest([message(sender)])!(getMiddleware().get())).toBeUndefined();
   });
 });

@@ -61,6 +61,11 @@ export function isFocusWithinOrLost(element: HTMLElement, doc: Document = elemen
   return !focused || focused === doc.body || element.contains(focused);
 }
 
+/** For a focus moved on the user's behalf: nothing scrolls, and there is no ring after a pointer. */
+export function getMovedFocusOptions(): FocusOptions {
+  return {preventScroll: true, ...(isLastInputPointer() && {focusVisible: false})};
+}
+
 /**
  * Gives the focus back to `element` if it fell nowhere — to the body, when the element was taken out of the page on its
  * way elsewhere or a control borrowed it — and the element is still in the page: nothing else has taken it then. With
@@ -78,7 +83,7 @@ const INERT_CHANGES: MutationObserverInit = {attributes: true, attributeFilter: 
 
 // * the focus a closed dialog owes its opener, out of reach yet, till it is paid or a dialog opened meanwhile takes it over
 type OwedFocus = {opener: HTMLElement, dialog: HTMLElement, drop: () => void};
-let owedFocus: OwedFocus;
+let owedFocus: OwedFocus | undefined;
 
 /**
  * Gives the focus back to `opener` once nothing makes it inert, if nothing else has taken the focus by then. What makes
@@ -124,12 +129,12 @@ type FocusScope = {element: HTMLElement, restoreTo?: HTMLElement};
 const documentTraps = new WeakMap<Document, FocusScope[]>();
 
 export default function createFocusTrap(element: HTMLElement, isActive: () => boolean = () => true) {
-  let activeDocument: Document;
-  let stopFollowingWindow: () => void;
-  let restoreOptions: FocusOptions;
+  let activeDocument: Document | undefined;
+  let stopFollowingWindow: (() => void) | undefined;
+  let restoreOptions: FocusOptions = {};
   const token: FocusScope = {element};
   const isTopmost = () => {
-    const stack = documentTraps.get(activeDocument);
+    const stack = activeDocument ? documentTraps.get(activeDocument) : undefined;
     return isActive() && stack?.[stack.length - 1] === token;
   };
 
@@ -148,7 +153,7 @@ export default function createFocusTrap(element: HTMLElement, isActive: () => bo
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if(e.key !== 'Tab' || e.defaultPrevented || !isTopmost()) {
+    if(e.key !== 'Tab' || e.defaultPrevented || !activeDocument || !isTopmost()) {
       return;
     }
 
@@ -176,10 +181,10 @@ export default function createFocusTrap(element: HTMLElement, isActive: () => bo
 
   const bindDocument = (doc: Document) => {
     if(activeDocument === doc) return;
-    const focused = activeDocument?.activeElement as HTMLElement;
-    const oldStack = documentTraps.get(activeDocument);
+    const focused = activeDocument?.activeElement as HTMLElement | null | undefined;
+    const oldStack = activeDocument ? documentTraps.get(activeDocument) : undefined;
     const index = oldStack?.indexOf(token) ?? -1;
-    if(index !== -1) oldStack.splice(index, 1);
+    if(oldStack && index !== -1) oldStack.splice(index, 1);
     activeDocument?.removeEventListener('keydown', onKeyDown, true);
     activeDocument?.removeEventListener('focusin', onFocusIn);
     activeDocument = doc;
@@ -203,14 +208,14 @@ export default function createFocusTrap(element: HTMLElement, isActive: () => bo
       if(activeDocument) trap.deactivate(false);
       const doc = element.ownerDocument || document;
       token.restoreTo = takeOwedFocus(restoreTo || doc.activeElement as HTMLElement, doc);
-      restoreOptions = {preventScroll: true, ...(isLastInputPointer() && {focusVisible: false})};
+      restoreOptions = getMovedFocusOptions();
       bindDocument(doc);
       stopFollowingWindow = onAppWindowChange((win, prev) => {
         if(activeDocument === prev.document) bindDocument(win.document);
       });
       if(!element.hasAttribute('tabindex')) element.tabIndex = -1;
 
-      if(!element.contains(activeDocument.activeElement)) {
+      if(!element.contains(doc.activeElement)) {
         if(initialFocus) initialFocus.focus();
         else focusInside();
       }
@@ -218,33 +223,34 @@ export default function createFocusTrap(element: HTMLElement, isActive: () => bo
     deactivate(restoreFocus = true) {
       stopFollowingWindow?.();
       stopFollowingWindow = undefined;
-      const stack = documentTraps.get(activeDocument);
+      const doc = activeDocument;
+      const stack = doc ? documentTraps.get(doc) : undefined;
       const wasTopmost = stack?.[stack.length - 1] === token;
       const index = stack?.indexOf(token) ?? -1;
-      if(index !== -1 && restoreFocus) {
+      if(stack && index !== -1 && restoreFocus) {
         // A menu action can close its parent dialog before closing the menu.
         // Forward restoration past that disappearing dialog instead of focusing
         // a button in its closing animation.
         stack.slice(index + 1).forEach((scope) => {
-          if(element.contains(scope.restoreTo)) scope.restoreTo = token.restoreTo;
+          if(scope.restoreTo && element.contains(scope.restoreTo)) scope.restoreTo = token.restoreTo;
         });
       }
-      if(index !== -1) stack.splice(index, 1);
-      activeDocument?.removeEventListener('keydown', onKeyDown, true);
-      activeDocument?.removeEventListener('focusin', onFocusIn);
+      if(stack && index !== -1) stack.splice(index, 1);
+      doc?.removeEventListener('keydown', onKeyDown, true);
+      doc?.removeEventListener('focusin', onFocusIn);
       // As a closing <dialog> does it: only when the focus is still here to give back (an action
       // may have sent it somewhere on purpose), and without scrolling — the opener is where it was
       // left, and a message bubble half out of view would otherwise drag the chat along with it.
-      if(restoreFocus && wasTopmost && isFocusWithinOrLost(element, activeDocument) && token.restoreTo?.isConnected && token.restoreTo.focus) {
-        token.restoreTo.focus(restoreOptions);
+      const {restoreTo} = token;
+      if(restoreFocus && wasTopmost && doc && isFocusWithinOrLost(element, doc) && restoreTo?.isConnected && restoreTo.focus) {
+        restoreTo.focus(restoreOptions);
         // * an opener out of reach takes it once it is back: the in-app browser's page is inert under a popup's
         // * overlay, which goes only with the popup's fade
-        const inert = activeDocument.activeElement !== token.restoreTo && token.restoreTo.closest('[inert]');
-        if(inert) oweFocus(token.restoreTo, element, inert, restoreOptions);
+        const inert = doc.activeElement !== restoreTo && restoreTo.closest('[inert]');
+        if(inert) oweFocus(restoreTo, element, inert, restoreOptions);
       }
       const parent = stack?.[stack.length - 1]?.element;
-      if(restoreFocus && wasTopmost && parent) {
-        const doc = activeDocument;
+      if(restoreFocus && wasTopmost && parent && doc) {
         const restoreParentFocus = () => {
           const scopes = documentTraps.get(doc);
           if(scopes?.[scopes.length - 1]?.element === parent && !parent.contains(doc.activeElement)) {

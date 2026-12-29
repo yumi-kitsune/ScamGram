@@ -149,7 +149,7 @@ export default class PeerTitle {
       }
     }
 
-    let hasInner: boolean;
+    let hasInner = false;
     let {peerId, threadId} = this.options;
     if(this.options.asAllChats === 'topics') {
       const title = i18n('AllMessages');
@@ -215,7 +215,7 @@ export default class PeerTitle {
       }
 
       const getTopicIconPromise = threadId && this.options.withIcons ?
-        managers.dialogsStorage.getForumTopic(peerId, threadId).then((topic) => wrapTopicIcon({...(this.options.wrapOptions ?? {}), topic})) :
+        managers.dialogsStorage.getForumTopic(peerId, threadId).then((topic) => topic ? wrapTopicIcon({...(this.options.wrapOptions ?? {}), topic}) : undefined) :
         undefined;
 
       if(this.options.withIcons && peerId > 0 && !threadId) watchScamTitle(this, peerId);
@@ -225,8 +225,11 @@ export default class PeerTitle {
           peerId,
           threadId
         }),
-        (this.options.withIcons && generateTitleIcons({peerId, clickableEmojiStatus: this.options.clickableEmojiStatus, noPremiumIcon: this.options.noPremiumIcon, wrapOptions: {...this.options.wrapOptions, textColor: this.options.iconsColor || this.options.wrapOptions?.textColor}})) ||
-          (this.options.withPremiumIcon && generateTitleIcons({peerId, wrapOptions: {...this.options.wrapOptions, textColor: this.options.iconsColor || this.options.wrapOptions?.textColor}, noVerifiedIcon: true, noFakeIcon: true})),
+        this.options.withIcons ?
+          generateTitleIcons({peerId, clickableEmojiStatus: this.options.clickableEmojiStatus, noPremiumIcon: this.options.noPremiumIcon, wrapOptions: {...this.options.wrapOptions, textColor: this.options.iconsColor || this.options.wrapOptions?.textColor}}) :
+          this.options.withPremiumIcon ?
+            generateTitleIcons({peerId, wrapOptions: {...this.options.wrapOptions, textColor: this.options.iconsColor || this.options.wrapOptions?.textColor}, noVerifiedIcon: true, noFakeIcon: true}) :
+            undefined,
         getTopicIconPromise
       ]);
 
@@ -247,15 +250,14 @@ export default class PeerTitle {
       }
 
       if(topicIcon) {
-        setElementContent(
-          [topicIcon, createInnerTitleSpan()].filter(Boolean)
-        );
-      } else if(icons?.elements?.length || icons?.botVerification) {
-        setElementContent(
-          [
-            icons.botVerification, topicIcon, createInnerTitleSpan(), ...(icons.elements ?? [])
-          ].filter(Boolean)
-        );
+        setElementContent([topicIcon, createInnerTitleSpan()]);
+      } else if(icons && (icons.elements?.length || icons.botVerification)) {
+        const nodes: (Node | string)[] = [];
+        if(icons.botVerification) {
+          nodes.push(icons.botVerification);
+        }
+        nodes.push(createInnerTitleSpan(), ...(icons.elements ?? []));
+        setElementContent(nodes);
       } else {
         setInnerHTML(this.element, title);
       }

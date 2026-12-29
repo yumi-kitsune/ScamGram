@@ -2,7 +2,6 @@ import {Accessor} from 'solid-js';
 
 import {GlobalPrivacySettings, InputPrivacyRule} from '@layer';
 import {useHotReloadGuard} from '@lib/solidjs/hotReloadGuard';
-import setBooleanFlag from '@helpers/object/setBooleanFlag';
 import {logger} from '@lib/logger';
 
 import {useSuperTab} from '@components/solidJsTabs/superTabProvider';
@@ -19,7 +18,7 @@ type AppPrivacyMessagesTabType = typeof AppPrivacyMessagesTab;
 
 type UseSaveSettingsArgs = {
   store: MessagesTabStateStore;
-  globalPrivacy: Accessor<GlobalPrivacySettings>;
+  globalPrivacy: Accessor<GlobalPrivacySettings | undefined>;
   isPaid: Accessor<boolean>;
   hasChanges: Accessor<boolean>;
   chosenPeersByType: Accessor<ChosenPeersByType>;
@@ -30,17 +29,22 @@ const useSaveSettings = ({store, globalPrivacy, isPaid, hasChanges, chosenPeersB
   const [tab] = useSuperTab<AppPrivacyMessagesTabType>();
 
   const saveGlobalSettings = () => {
-    const settings = structuredClone(globalPrivacy());
+    const saved = globalPrivacy();
+    if(!saved) return;
 
-    settings.noncontact_peers_paid_stars = isPaid() ? store.stars : 0;
+    const stars = Number(isPaid() ? store.stars : 0) || 0;
+    const requirePremium = store.option === MessagesPrivacyOption.ContactsAndPremium;
+    if(
+      stars === (Number(saved.noncontact_peers_paid_stars) || 0) &&
+      requirePremium === !!saved.pFlags.new_noncontact_peers_require_premium
+    ) {
+      return;
+    }
 
-    settings.pFlags ??= {};
-    setBooleanFlag(settings.pFlags, 'new_noncontact_peers_require_premium', store.option === MessagesPrivacyOption.ContactsAndPremium);
-
-
-    log('saving settings :>> ', settings);
-
-    const promise = rootScope.managers.appPrivacyManager.setGlobalPrivacySettings(settings);
+    const promise = rootScope.managers.appPrivacyManager.editGlobalPrivacySettings({
+      noncontact_peers_paid_stars: stars,
+      pFlags: {new_noncontact_peers_require_premium: requirePremium || undefined}
+    });
 
     tab.payload.onSaved(promise);
 

@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import makeUploadFileManager from '@/tests/helpers/uploadFileManager';
 import collectUnhandledRejections from '@/tests/helpers/collectUnhandledRejections';
 import withTimeout from '@helpers/schedulers/withTimeout';
@@ -27,12 +28,20 @@ describe('ApiFileManager.upload', () => {
     expect(result).toMatchObject({resolved: {_: 'inputFile', parts: 1}});
   });
 
+  it('of a file changed on disk meanwhile, ends in an error that has a type', async() => {
+    const file = new File(['text'], 'text.txt');
+    file.slice = () => {
+      throw new DOMException('changed on disk', 'NotReadableError');
+    };
+    expect(await settled(makeManager().upload({file}))).toMatchObject({rejected: {type: 'UNKNOWN'}});
+  });
+
   it('called off, leaves nothing unhandled behind it', async() => {
     const manager = makeManager();
     const unhandled = await collectUnhandledRejections(async() => {
       const upload = manager.upload({file: new File(['text'], 'text.txt')});
       upload.catch(noop);
-      upload.cancel();
+      upload.cancel!();
       expect(await settled(upload)).toMatchObject({rejected: {type: 'UPLOAD_CANCELED'}});
     });
 

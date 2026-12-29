@@ -1,5 +1,5 @@
-import {createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack, useContext} from 'solid-js';
-import PopupElement, {createPopup, PopupContext} from '@components/popups/indexTsx';
+import {createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack} from 'solid-js';
+import PopupElement, {createPopup, usePopupContext} from '@components/popups/indexTsx';
 
 import Chat from '@components/chat/chat';
 import SelectorSearch from '@components/selectorSearch';
@@ -10,7 +10,8 @@ import LazyLoadQueue from '@components/lazyLoadQueue';
 import type {AudioElement} from '@components/audio';
 import {emptyMediaListLoaderFactory} from '@components/emptyMediaListLoader';
 import {PreloaderTsx} from '@components/putPreloader';
-import {PAYMENT_REJECTED} from '@components/chat/paidMessagesInterceptor';
+import {wrapAsyncClickHandler} from '@helpers/wrapAsyncClickHandler';
+import captureChatSending from '@components/chat/captureChatSending';
 import {i18n, LangPackKey} from '@lib/langPack';
 import rootScope from '@lib/rootScope';
 import {BotInlineResult} from '@layer';
@@ -38,7 +39,7 @@ type Track = {
 };
 
 function trackSearchText(doc: MyDocument | undefined, fallbackTitle?: string, fallbackPerformer?: string) {
-  const titles = getAudioTitles(doc);
+  const titles = doc ? getAudioTitles(doc) : undefined;
   return [
     titles?.title || fallbackTitle,
     titles?.performer || fallbackPerformer
@@ -47,9 +48,10 @@ function trackSearchText(doc: MyDocument | undefined, fallbackTitle?: string, fa
 
 export default function showMusicSearchPopup(options: MusicSearchPopupOptions): void {
   const {chat} = options;
+  const sending = captureChatSending(chat);
 
   function Inner() {
-    const context = useContext(PopupContext);
+    const context = usePopupContext();
     const middleware = untrack(() => context.middlewareHelper).get();
     const managers = untrack(() => context.managers);
 
@@ -65,14 +67,14 @@ export default function showMusicSearchPopup(options: MusicSearchPopupOptions): 
       listenerSetter.removeAll();
     });
 
-    const withPayment = async(send: (sendingParams: ReturnType<Chat['getMessageSendingParams']>) => void) => {
-      const confirmedPaymentResult = await chat.input.paidMessageInterceptor.prepareStarsForPayment(1);
-      if(confirmedPaymentResult === PAYMENT_REJECTED) return;
+    const withPayment = wrapAsyncClickHandler(async(send: (sendingParams: ReturnType<Chat['getMessageSendingParams']>) => void) => {
+      const sendingParams = await sending.prepareParams(() => context.destroyed);
+      if(!sendingParams) return;
 
       context.hide();
-      send({...chat.getMessageSendingParams(), confirmedPaymentResult});
-      chat.input.onMessageSent(false, true);
-    };
+      send(sendingParams);
+      sending.getInput()?.onMessageSent(false, true);
+    });
 
     const [savedMusic] = createResource(async() => {
       const page = await managers.appSavedMusicManager.getSavedMusic(rootScope.myId.toUserId(), 0, 50);

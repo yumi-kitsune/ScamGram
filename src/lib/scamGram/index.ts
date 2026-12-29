@@ -8,7 +8,7 @@ let listings: ReturnType<typeof parseScamFeed>;
 let checkedAt = 0;
 let nextHourlyCheck = 0;
 let retryAt: number | undefined;
-let pending: Promise<void>;
+let pending: Promise<void> | undefined;
 
 export function getScamTopicId(userId: number | string): number | undefined {
   return listings?.data[userId]?.topic_id;

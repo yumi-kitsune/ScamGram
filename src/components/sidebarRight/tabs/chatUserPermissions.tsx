@@ -28,9 +28,9 @@ import {wrapFormattedDuration} from '@components/wrappers/wrapDuration';
 import {ButtonMenuItemOptions} from '@components/buttonMenu';
 import CheckboxField from '@components/checkboxField';
 import {BANNED_RIGHTS_UNTIL_FOREVER} from '@lib/appManagers/constants';
-import tsNow from '@helpers/tsNow';
 import showDatePickerPopup from '@components/popups/datePicker';
-import {formatDate, formatFullSentTime} from '@helpers/date';
+import {formatDate, formatFullSentTime, MILLIS_IN_MINUTE, ONE_DAY} from '@helpers/date';
+import {getServerTime, getServerTimeMs} from '@stores/serverTime';
 import anchorCallback from '@helpers/dom/anchorCallback';
 import {useSuperTab} from '@components/solidJsTabs/superTabProvider';
 import {usePromiseCollector} from '@components/solidJsTabs/promiseCollector';
@@ -42,6 +42,8 @@ import createMemberTagInputField from '@components/memberTag/memberTagField';
 import {canEditMemberTag, canHaveMemberTags, cleanMemberTag, MemberTagRole} from '@appManagers/utils/chats/memberTag';
 import appendPermissionsPeerDialog from './permissionsPeerDialog';
 import {hotReloadGuard} from '@lib/solidjs/hotReloadGuardProvider';
+import showTransferOwnershipPopup, {getTransferTitleLangKey} from '@components/popups/transferOwnership';
+import noop from '@helpers/noop';
 
 const ChatUserPermissions: Component = () => {
   const [tab] = useSuperTab<typeof AppUserPermissionsTab>();
@@ -109,8 +111,9 @@ const ChatUserPermissions: Component = () => {
     let guardBotSection: HTMLElement;
 
     let chatPermissions: ChatPermissions;
+    let administratorRights: ChatAdministratorRights;
     {
-      let sectionContent!: HTMLElement, sectionTitle!: HTMLElement, sectionCaption: HTMLElement;
+      let sectionContent!: HTMLElement, sectionTitle!: HTMLElement, sectionCaption!: HTMLElement;
       const section = wrapSolidComponent(() => (
         <Section
           name={editingAdmin ? 'EditAdminWhatCanDo' : 'UserRestrictionsCanDo'}
@@ -149,7 +152,7 @@ const ChatUserPermissions: Component = () => {
 
       if(editingAdmin) {
         options.onSomethingChanged = () => solidState.set({rights: p.takeOut()});
-        const p = new ChatAdministratorRights(options);
+        const p = administratorRights = new ChatAdministratorRights(options);
         if(isAdmin) {
           solidState.setInitial({
             rights: copy(existingAdminRights || (isChannel ? participantRights : p.takeOut()))
@@ -223,6 +226,8 @@ const ChatUserPermissions: Component = () => {
           const rights = p.takeOut();
           let targetChatId = chatId;
           if(!deepEqual(rights, initialRights)) {
+            // * the server takes less than half a minute ahead as forever: the picked time may have come by the save
+            if(rights.until_date) rights.until_date = Math.max(rights.until_date, getServerTime() + 60);
             await tab.managers.appChatsManager.editBanned(
               chatId,
               participant,
@@ -438,7 +443,44 @@ const ChatUserPermissions: Component = () => {
     };
 
     if(editingAdmin) {
-      let btnDelete: HTMLElement;
+      if(
+        chat.pFlags.creator &&
+        user &&
+        !user.pFlags.bot &&
+        !user.pFlags.deleted &&
+        peerId !== rootScope.myId
+      ) {
+        const btnTransfer = Button('btn-primary btn-transparent primary', {
+          icon: 'crown',
+          text: getTransferTitleLangKey(isBroadcast)
+        });
+
+        const transferOwnership = async() => {
+          if(!await showTransferOwnershipPopup({chatId, userId, managers: tab.managers})) {
+            throw new Error('ownership not transferred');
+          }
+        };
+
+        attachClickEvent(btnTransfer, () => {
+          saveSomethingDifferent(btnTransfer, transferOwnership).catch(noop);
+        }, {listenerSetter: tab.listenerSetter});
+
+        // * offered for an admin with every right only (tdesktop); being anonymous is no right over the chat
+        const hasAllRights = () => {
+          const {pFlags} = solidState.store.rights as ChatAdminRights;
+          return administratorRights.fields.every(({flags: [flag], nested}) => {
+            return !!nested || flag === 'anonymous' || !!pFlags[flag as keyof typeof pFlags];
+          });
+        };
+
+        tab.scrollable.append(wrapSolidComponent(() => (
+          <Section class={hasAllRights() ? undefined : 'hide'}>
+            {btnTransfer}
+          </Section>
+        ), tab.middlewareHelper.get()));
+      }
+
+      let btnDelete: HTMLElement | undefined;
 
       if(
         !isCreator &&
@@ -446,7 +488,7 @@ const ChatUserPermissions: Component = () => {
         isAdmin &&
         getParticipantPeerId(participant) !== rootScope.myId
       ) {
-        btnDelete = Button('btn-primary btn-transparent danger', {icon: 'deleteuser', text: 'Channel.Admin.Dismiss'});
+        const btn = btnDelete = Button('btn-primary btn-transparent danger', {icon: 'deleteuser', text: 'Channel.Admin.Dismiss'});
 
         const removeAdmin = () => tab.managers.appChatsManager.editAdmin(
           chatId,
@@ -455,8 +497,8 @@ const ChatUserPermissions: Component = () => {
           ''
         );
 
-        attachClickEvent(btnDelete, () => {
-          saveSomethingDifferent(btnDelete, removeAdmin);
+        attachClickEvent(btn, () => {
+          saveSomethingDifferent(btn, removeAdmin);
         }, {listenerSetter: tab.listenerSetter});
       }
 
@@ -473,7 +515,7 @@ const ChatUserPermissions: Component = () => {
       };
 
       const getDurationOnClick = (duration: number, isTimestamp: boolean) => {
-        const timestamp = isTimestamp ? duration : tsNow(true) + duration;
+        const timestamp = isTimestamp ? duration : getServerTime() + duration;
         return () => chatPermissions.setUntilDate(timestamp);
       };
 
@@ -486,8 +528,14 @@ const ChatUserPermissions: Component = () => {
       })), {
         text: 'UserPermissions.Duration.Custom',
         onClick: () => {
+          // * a day ahead at first, as tdesktop
+          const now = getServerTimeMs();
           showDatePickerPopup({
-            initDate: new Date(),
+            initDate: new Date(now + ONE_DAY * 1000),
+            minDate: new Date(now),
+            minTimeDate: new Date(now),
+            minSendDateLangKey: 'NewPoll.MinEndTime',
+            now: () => getServerTimeMs() + MILLIS_IN_MINUTE,
             withTime: true,
             onPick: (timestamp) => {
               getDurationOnClick(timestamp, true)();
@@ -519,7 +567,7 @@ const ChatUserPermissions: Component = () => {
       const anchor = restrictedByPeerId ? anchorCallback(() => {
         hotReloadGuard.appImManager.setInnerPeer({peerId: restrictedByPeerId});
       }) : undefined;
-      if(restrictedByPeerId) anchor.append(await wrapPeerTitle({peerId: restrictedByPeerId}));
+      if(restrictedByPeerId && anchor) anchor.append(await wrapPeerTitle({peerId: restrictedByPeerId}));
       let btnDeleteException: HTMLElement;
       if(participant._ === 'channelParticipantBanned') {
         btnDeleteException = Button('btn-primary btn-transparent danger', {icon: 'delete', text: 'GroupPermission.Delete'});

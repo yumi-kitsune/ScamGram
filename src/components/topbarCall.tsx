@@ -1,11 +1,11 @@
 import {createSignal, Show} from 'solid-js';
 import cancelEvent from '@helpers/dom/cancelEvent';
-import I18n from '@lib/langPack';
 import Modes from '@config/modes';
 import ListenerSetter from '@helpers/listenerSetter';
 import replaceContent from '@helpers/dom/replaceContent';
 import throttle from '@helpers/schedulers/throttle';
 import GROUP_CALL_STATE from '@lib/calls/groupCallState';
+import getHangUpReason from '@lib/calls/helpers/getHangUpReason';
 import CALL_STATE from '@lib/calls/callState';
 import RTMP_STATE from '@lib/calls/rtmpState';
 import rootScope from '@lib/rootScope';
@@ -31,7 +31,8 @@ import {IconTsx} from '@components/iconTsx';
 import TopbarPlate, {createTopbarPlate} from '@components/chat/topbarPlate';
 import {StackedAvatarsTsx} from '@components/stackedAvatars';
 import {toastNew} from '@components/toast';
-import {i18n, LangPackKey} from '@lib/langPack';
+import {getMuteButtonLabelKey} from '@helpers/dom/iconButtonLabel';
+import {i18n, _i18n, LangPackKey} from '@lib/langPack';
 
 function convertCallStateToGroupState(state: CALL_STATE, isMuted: boolean) {
   switch(state) {
@@ -220,7 +221,7 @@ export default function createTopbarCall(managers: TabManagers): TopbarCallContr
           currentDescription = groupCallDescription;
         } else if(newInstance instanceof CallInstance) {
           currentDescription = callDescription;
-          instanceListenerSetter.add(newInstance)('muted', onState);
+          instanceListenerSetter.add(newInstance)('mediaState', onState);
         } else if(newInstance instanceof RtmpCallInstance) {
           currentDescription = rtmpDescription;
         }
@@ -232,7 +233,7 @@ export default function createTopbarCall(managers: TabManagers): TopbarCallContr
     const inst = instance();
     const muted = inst instanceof RtmpCallInstance ?
       undefined :
-      !inst || (inst as GroupCallInstance).isMuted;
+      !inst || (inst instanceof GroupCallInstance ? inst.isMicrophoneMuted : inst.isMuted);
 
     let state: GROUP_CALL_STATE;
     if(!inst) state = GROUP_CALL_STATE.CLOSED;
@@ -240,7 +241,7 @@ export default function createTopbarCall(managers: TabManagers): TopbarCallContr
     else if(inst instanceof RtmpCallInstance) state = convertRtmpStateToGroupState(inst.state);
     else state = isConferenceMigration(inst) ?
       GROUP_CALL_STATE.CONNECTING :
-      convertCallStateToGroupState(inst.connectionState, muted);
+      convertCallStateToGroupState(inst.connectionState, !!muted);
 
     // Keep the ticking duration out of the live region, or assistive technology announces it every second.
     setStatusAnnouncementsEnabled(!(
@@ -268,7 +269,7 @@ export default function createTopbarCall(managers: TabManagers): TopbarCallContr
       });
     }
 
-    if(isClosed) {
+    if(isClosed || !inst) {
       toggleActivity(false);
       return;
     }
@@ -362,7 +363,10 @@ export default function createTopbarCall(managers: TabManagers): TopbarCallContr
   const throttledMuteClick = throttle(() => {
     const inst = instance();
     if(inst && !(inst instanceof RtmpCallInstance)) {
-      inst.toggleMuted();
+      inst.toggleMuted().catch((err) => {
+        console.error('topbar call microphone error', err);
+        if(instance() === inst) toastNew({langPackKey: 'ConferenceCall.Media.MicrophoneError'});
+      });
     }
   }, 600, true);
 
@@ -377,7 +381,7 @@ export default function createTopbarCall(managers: TabManagers): TopbarCallContr
         rtmpCallsController.leaveCall() :
         (inst instanceof GroupCallInstance ?
           inst.hangUp() :
-          inst.hangUp('phoneCallDiscardReasonHangup'));
+          inst.hangUp(getHangUpReason(inst)));
       await hangUpPromise;
     } catch(err) {
       console.error('topbar hang up failed', err);
@@ -414,7 +418,7 @@ export default function createTopbarCall(managers: TabManagers): TopbarCallContr
           <Button
             class={`${CLASS_NAME}-side-btn ${CLASS_NAME}-mic-btn`}
             onClick={(e) => { cancelEvent(e); throttledMuteClick(); }}
-            aria-label={i18n(isMuted() ? 'VoipUnmute' : 'Call.Mute').textContent}
+            ariaLabel={getMuteButtonLabelKey(!!isMuted())}
             noRipple
           >
             <IconTsx icon={isMuted() ? 'microphone_crossed_filled' : 'microphone_filled'} />
@@ -427,7 +431,7 @@ export default function createTopbarCall(managers: TabManagers): TopbarCallContr
         <button
           type="button"
           class={`${CLASS_NAME}-center`}
-          aria-label={i18n('Call.Open').textContent}
+          ref={(el) => _i18n(el, 'Call.Open', undefined, 'aria-label')}
           aria-describedby={`${CLASS_NAME}-status`}
         >
           <StackedAvatarsTsx peerIds={avatarPeers()} avatarSize={16} accountNumber={instance()?.accountNumber} />
@@ -450,7 +454,7 @@ export default function createTopbarCall(managers: TabManagers): TopbarCallContr
           onClick={(e) => { cancelEvent(e); return onHangUp(); }}
           disabled={isConferenceMigration(instance())}
           tabIndex={0}
-          aria-label={i18n(endCallLabel()).textContent}
+          ariaLabel={endCallLabel()}
           noRipple
         />
       </TopbarPlate.Body>
@@ -460,11 +464,18 @@ export default function createTopbarCall(managers: TabManagers): TopbarCallContr
   if(Modes.a11y) plate.container.inert = !instance();
   plate.container.setAttribute('aria-hidden', String(!instance()));
 
+  // made anew by a hot update in the middle of a call
+  if(import.meta.hot) {
+    const current = groupCallsController.groupCall ?? callsController.currentCall ?? rtmpCallsController.currentCall;
+    if(current) updateInstance(current);
+  }
+
   return {
     container: plate.container,
     destroy: () => {
       listenerSetter.removeAll();
       instanceListenerSetter?.removeAll();
+      currentDescription?.detach();
       plate.destroy();
     }
   };

@@ -38,7 +38,7 @@ test('the viewer shows the current photo or video DC alongside the gallery posit
   const position = date.locator('.media-viewer-date-extra');
   const [next, prev] = hasTouch ? ['ArrowLeft', 'ArrowRight'] : ['ArrowRight', 'ArrowLeft'];
   const step = async(key: string) => {
-    await page.waitForFunction(() => !window.appMediaViewer.setMoverPromise);
+    await page.waitForFunction(() => !window.appMediaViewer.setMoverPromise && !window.appMediaViewer.isOpeningFlight());
     await page.keyboard.press(key);
   };
   await expect(date).toBeVisible();

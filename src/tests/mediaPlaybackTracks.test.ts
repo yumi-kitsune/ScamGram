@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import '@helpers/peerIdPolyfill';
 
@@ -40,7 +41,7 @@ import collectUnhandledRejections from '@/tests/helpers/collectUnhandledRejectio
 const PEER_ID = 1000001 as PeerId;
 const MIDS = [10, 20, 30];
 
-const documentMessage = (mid: number, document: {id: string, type: string, mime_type: string}, editDate?: number) => ({
+const documentMessage = (mid: number, document: {id: string, type: string | undefined, mime_type: string}, editDate?: number) => ({
   _: 'message',
   mid,
   peerId: PEER_ID,
@@ -57,7 +58,7 @@ const documentMessage = (mid: number, document: {id: string, type: string, mime_
 const voiceMessage = (mid: number) => documentMessage(mid, {id: '' + mid, type: 'voice', mime_type: 'audio/ogg'});
 
 let controller: AppMediaPlaybackController;
-let played: number[];
+let played: (number | undefined)[];
 let rows: MiddlewareHelper[];
 
 beforeEach(() => {
@@ -123,6 +124,77 @@ const openList = (current: number, previous: number[], next: number[]) => {
   controller.setTargets(item(current), previous.map(item), next.map(item));
 };
 
+describe('a track that failed to load', () => {
+  let loads: HTMLMediaElement[];
+
+  beforeEach(() => {
+    loads = [];
+    // as the browser does: the error, the place and the speed go, and it is paused
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(function(this: HTMLMediaElement) {
+      loads.push(this);
+      setState(this, {error: null, currentTime: 0, playbackRate: 1, paused: true});
+    });
+  });
+
+  const setState = (media: HTMLMediaElement, state: Record<string, unknown>) => {
+    for(const key in state) {
+      Object.defineProperty(media, key, {value: state[key], configurable: true, writable: true});
+    }
+  };
+
+  // the browser leaves a failed media not paused
+  const fail = (media: HTMLMediaElement, code: number) => {
+    setState(media, {error: {code, message: ''}});
+    media.dispatchEvent(new Event('error'));
+  };
+
+  const playFailed = (code: number) => {
+    const {media} = renderMessageRow(voiceMessage(10));
+    openList(10, [], [20]);
+    media.play();
+    setState(media, {currentTime: 42, playbackRate: 1.5});
+    fail(media, code);
+    return media;
+  };
+
+  it('stops counting as playing, and the next press plays it on from the same place at the same speed', () => {
+    const media = playFailed(2);
+    expect(media.paused).toBe(true);
+    expect(controller.getPlayingMedia()).toBe(media);
+    expect(loads).toEqual([]);
+
+    controller.toggle();
+    expect(loads).toEqual([media]);
+    expect(media.paused).toBe(false);
+    expect(media.currentTime).toBe(42);
+    expect(media.playbackRate).toBe(1.5);
+
+    controller.toggle();
+    controller.toggle();
+    expect(loads).toEqual([media]);
+  });
+
+  it('is loaded once for a press, one that cannot be played at all too', () => {
+    const media = playFailed(4);
+    controller.toggle();
+    fail(media, 4);
+    expect(loads).toEqual([media]);
+    expect(media.paused).toBe(true);
+  });
+
+  it('is loaded again when the list comes to it', () => {
+    const {media: next} = renderMessageRow(voiceMessage(20));
+    fail(next, 4);
+    const {media} = renderMessageRow(voiceMessage(10));
+    openList(10, [], [20]);
+    media.play();
+
+    controller.next();
+    expect(loads).toEqual([next]);
+    expect(played).toEqual([10, 20]);
+  });
+});
+
 describe('the playback list goes on to the tracks its rows let go of', () => {
   const renderRow = (mid: number) => renderMessageRow(voiceMessage(mid));
 
@@ -142,8 +214,9 @@ describe('the playback list goes on to the tracks its rows let go of', () => {
     openList(10, [], [20]);
     playOnAfterRowsGo(first, second);
     const next = controller.getMedia(PEER_ID, 20);
+    expect(next).toBeDefined();
     expect(controller.getPlayingMedia()).toBe(next);
-    await vi.waitFor(() => expect(next.src).toBe('blob:20'));
+    await vi.waitFor(() => expect(next!.src).toBe('blob:20'));
 
     controller.stop(undefined, true);
     expect(controller.getMedia(PEER_ID, 20)).toBeUndefined();
@@ -326,16 +399,17 @@ describe('a message whose file an edit replaced', () => {
     });
     controller.next();
     const next = controller.getMedia(PEER_ID, MID);
+    expect(next).toBeDefined();
 
     mirror.set(`${PEER_ID}_history_${MID}`, musicMessage(EDITED));
     const edited = renderRow(EDITED, false);
 
     await vi.waitFor(() => expect(controller.getPlayingMedia()).toBe(next));
-    await vi.waitFor(() => expect(next.src).toBe('blob:' + SENT));
+    await vi.waitFor(() => expect(next!.src).toBe('blob:' + SENT));
     expect(edited.media.src).toBe('');
 
     controller.stop(undefined, true);
-    expect(next.isConnected).toBe(false);
+    expect(next!.isConnected).toBe(false);
     expect(controller.getMedia(PEER_ID, MID)).toBe(edited.media);
   });
 
@@ -464,7 +538,7 @@ describe('ids of locally built audio messages', () => {
     const again = await createPlaylist();
     const secondTab = getMiddleware();
     rows.push(secondTab);
-    expect(again.getFakeMid(song1.id)).toBe(controller.getPlayingDetails().message.mid);
+    expect(again.getFakeMid(song1.id)).toBe(controller.getPlayingDetails()?.message.mid);
     controller.holdMedia(playing, secondTab.get());
     const song2Row = await renderSongRow(again, song2, secondTab);
 

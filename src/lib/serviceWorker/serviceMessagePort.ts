@@ -59,7 +59,7 @@ export type SWToggleUsingPasscodePayload = {
 
 export default class ServiceMessagePort<Master extends boolean = false> extends SuperMessagePort<{
   environment: (environment: ReturnType<typeof getEnvironment>) => void,
-  notificationsClear: () => void,
+  notificationsClear: (accountNumber?: ActiveAccountNumber) => void,
   toggleStorages: (payload: {enabled: boolean, clearWrite: boolean}) => void,
   pushPing: (payload: ServicePushPingTaskPayload, source: MessageEventSource, event: MessageEvent) => void,
   hello: (payload: void, source: MessageEventSource, event: MessageEvent) => void,
@@ -71,6 +71,7 @@ export default class ServiceMessagePort<Master extends boolean = false> extends 
   resetEncryptableCacheStorages: () => void,
   toggleUsingPasscode: (payload: SWToggleUsingPasscodePayload, source: MessageEventSource) => void,
   saveEncryptionKey: (payload: CryptoKey) => void,
+  forgetEncryptionKey: (payload: void) => void,
   fillPushObject: (payload: PushNotificationObject) => PushNotificationObject,
   disableCacheStoragesByNames: (names: CacheStorageDbName[]) => void,
   enableCacheStoragesByNames: (names: CacheStorageDbName[]) => void,
@@ -86,6 +87,7 @@ export default class ServiceMessagePort<Master extends boolean = false> extends 
   downloadCancel: (payload: ServiceDownloadTaskPayload['id']) => void,
 }, {
   pushClick: (payload: PushNotificationObject) => void,
+  showsNotifications: (payload: void) => boolean,
   hello: (payload: void, source: MessageEventSource) => void,
   share: (payload: ShareData) => void,
   rtmpStreamTime: (payload: {callId: Long, time: string}) => void,
@@ -97,10 +99,10 @@ export default class ServiceMessagePort<Master extends boolean = false> extends 
   requestFilePart: (payload: ServiceRequestFilePartTaskPayload) => MaybePromise<MyUploadFile>,
   cancelFilePartRequests: (payload: {docId: DocId, accountNumber: ActiveAccountNumber}) => void,
   requestRtmpState: (payload: {call: InputGroupCall.inputGroupCall, accountNumber: ActiveAccountNumber}) => MaybePromise<GroupCallRtmpState>,
-  requestRtmpPart: (payload: ServiceRequestRtmpPartTaskPayload) => MaybePromise<VideoStreamInfo>,
+  requestRtmpPart: (payload: ServiceRequestRtmpPartTaskPayload) => MaybePromise<VideoStreamInfo | undefined>,
   downloadDoc: (payload: {docId: DocId, accountNumber: ActiveAccountNumber}) => MaybePromise<Blob>,
-  requestDoc: (payload: {docId: DocId, accountNumber: ActiveAccountNumber}) => MaybePromise<Document.document>,
-  requestAltDocsByDoc: (payload: {docId: DocId, accountNumber: ActiveAccountNumber}) => MaybePromise<Document.document[]>,
+  requestDoc: (payload: {docId: DocId, accountNumber: ActiveAccountNumber}) => MaybePromise<Document.document | undefined>,
+  requestAltDocsByDoc: (payload: {docId: DocId, accountNumber: ActiveAccountNumber}) => MaybePromise<Document.document[] | undefined>,
   decryptPush: (payload: {p: string, keyIdBase64: string}) => ReturnType<PushSingleManager['decryptPush']>
 } & ServiceEvent, Master> {
   constructor() {
@@ -127,6 +129,10 @@ export function tellServiceWorker<T extends Parameters<ServicePort['invokeVoid']
     return port.invoke(type, payload as any);
   }
 
-  port.invokeVoid(type, payload as any);
+  // * not kept till then: the passcode's key would stay in the page through a lock. The state is told as one attaches
+  if(type !== 'toggleUsingPasscode' && type !== 'saveEncryptionKey') {
+    port.invokeVoid(type, payload as any);
+  }
+
   return Promise.resolve();
 }

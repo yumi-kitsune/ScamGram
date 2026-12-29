@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {render} from 'solid-js/web';
 import '@helpers/peerIdPolyfill';
 import {getMiddleware} from '@helpers/middleware';
@@ -26,6 +27,17 @@ vi.mock('@components/solidJsTabs/superTabProvider', () => ({
 }));
 vi.mock('@components/toast', () => ({toastNew: mocks.toastNew}));
 vi.mock('@components/popups/datePicker', () => ({default: mocks.showDatePickerPopup}));
+vi.mock('@components/popups/makePaid', async() => {
+  const {default: InputField} = await import('@components/inputField');
+  return {InputStarsField: () => new InputField({})};
+});
+vi.mock('@components/popups/payment', () => ({
+  InputRightNumber: class {
+    public input = document.createElement('input');
+    public get value() {return this.input.value;}
+    public set value(v: string) {this.input.value = v;}
+  }
+}));
 vi.mock('@lib/apiManagerProxy', () => ({default: {getState: vi.fn(), getAppConfig: vi.fn(), getCacheContext: vi.fn()}}));
 vi.mock('@lib/rootScope', () => ({default: {
   managers: {apiManager: {getServerTimeOffset: async() => mocks.serverTimeOffset}},
@@ -39,11 +51,15 @@ vi.mock('@helpers/date', async(importOriginal) => {
     formatFullSentTime: (timestamp: number) => textSpan('' + timestamp)
   };
 });
-vi.mock('@lib/langPack', async() => ({
-  default: {format: (key: string) => key},
-  i18n: (await import('@/tests/helpers/domMocks')).textSpan,
-  join: (elements: any[]) => elements
-}));
+vi.mock('@lib/langPack', async() => {
+  const {mockI18nElement, textSpan} = await import('@/tests/helpers/domMocks');
+  return {
+    default: {format: (key: string) => key},
+    i18n: textSpan,
+    _i18n: mockI18nElement,
+    join: (elements: any[]) => elements
+  };
+});
 
 let EditChatInviteLink: typeof import('@components/sidebarRight/tabs/editChatInviteLink')['default'];
 // * the tab's graph wants the browser APIs jsdom lacks on import
@@ -55,7 +71,7 @@ beforeAll(async() => {
   await pause(0);
 }, 60_000);
 
-let dispose: VoidFunction;
+let dispose: VoidFunction | undefined;
 let exportChatInvite: ReturnType<typeof vi.fn>;
 let editExportedChatInvite: ReturnType<typeof vi.fn>;
 
@@ -134,6 +150,27 @@ test('a save its session left is not shown as an error', async() => {
   expect(mocks.tab.close).not.toHaveBeenCalled();
 });
 
+test('a paid link with no price is not made: it would let everyone in for free', async() => {
+  await mount({isBroadcast: true});
+  const toggles = (mocks.tab.content as HTMLElement).querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+  toggles[0].checked = true;
+  toggles[0].dispatchEvent(new Event('change'));
+  const price = () => Array.from((mocks.tab.content as HTMLElement).querySelectorAll<HTMLElement>('.input-field-input'))
+  .find((input) => input.textContent === '500')!;
+  const input = price();
+  input.textContent = '0';
+  simulateClickEvent(confirmButton());
+  await pause(0);
+  expect(exportChatInvite).not.toHaveBeenCalled();
+  expect(input.getAttribute('aria-invalid')).toBe('true');
+
+  input.textContent = '250';
+  exportChatInvite.mockResolvedValue({_: 'chatInviteExported'});
+  simulateClickEvent(confirmButton());
+  await vi.waitFor(() => expect(exportChatInvite).toHaveBeenCalled());
+  expect(exportChatInvite.mock.calls[0][0].stars).toBe(250);
+});
+
 describe('an edit of a link that asks an admin to approve each join', () => {
   const invite = {
     _: 'chatInviteExported',
@@ -180,9 +217,9 @@ describe('the expiry, by the server\'s clock', () => {
   const expiryRow = () => {
     const range = expiry().closest('.range-steps-selector');
     return Array.from((mocks.tab.content as HTMLElement).querySelectorAll<HTMLElement>('.row'))
-    .find((row) => row.textContent.includes('EditInvitation.ExpiryDate') && !row.contains(range));
+    .find((row) => row.textContent.includes('EditInvitation.ExpiryDate') && !row.contains(range))!;
   };
-  const expiryTitle = () => expiryRow().querySelector('.row-title-right').textContent;
+  const expiryTitle = () => expiryRow().querySelector('.row-title-right')!.textContent;
 
   beforeEach(() => mount());
 
@@ -190,7 +227,35 @@ describe('the expiry, by the server\'s clock', () => {
     await mount({invite: {_: 'chatInviteExported', pFlags: {}, link: 'https://t.me/+x', date: SERVER_NOW - HOUR, expire_date: SERVER_NOW + HOUR / 2}});
     simulateClickEvent(confirmButton());
     await vi.waitFor(() => expect(editExportedChatInvite).toHaveBeenCalled());
-    expect(editExportedChatInvite.mock.calls[0][0].expireDate).toBe(SERVER_NOW + HOUR / 2);
+    // * left out, it stays as the server has it
+    expect(editExportedChatInvite.mock.calls[0][0].expireDate).toBeUndefined();
+  });
+
+  test('an expired link is shown so, and stays expired as its name is edited', async() => {
+    await mount({invite: {_: 'chatInviteExported', pFlags: {}, link: 'https://t.me/+x', date: SERVER_NOW - 2 * HOUR, expire_date: SERVER_NOW - HOUR}});
+    expect(expiryTitle()).toBe('' + (SERVER_NOW - HOUR));
+    expect(expiry().getAttribute('aria-valuetext')).toBe('ExportedInvitation.Status.Expired');
+    simulateClickEvent(confirmButton());
+    await vi.waitFor(() => expect(editExportedChatInvite).toHaveBeenCalled());
+    expect(editExportedChatInvite.mock.calls[0][0].expireDate).toBeUndefined();
+  });
+
+  test('an expired link opens again for good once "Never" is chosen', async() => {
+    await mount({invite: {_: 'chatInviteExported', pFlags: {}, link: 'https://t.me/+x', date: SERVER_NOW - 2 * HOUR, expire_date: SERVER_NOW - HOUR}});
+    expiry().value = expiry().max;
+    expiry().dispatchEvent(new Event('input'));
+    simulateClickEvent(confirmButton());
+    await vi.waitFor(() => expect(editExportedChatInvite).toHaveBeenCalled());
+    expect(editExportedChatInvite.mock.calls[0][0].expireDate).toBe(0);
+  });
+
+  test('an expired link opens again for the period chosen', async() => {
+    await mount({invite: {_: 'chatInviteExported', pFlags: {}, link: 'https://t.me/+x', date: SERVER_NOW - 2 * HOUR, expire_date: SERVER_NOW - HOUR}});
+    expiry().value = '1';
+    expiry().dispatchEvent(new Event('input'));
+    simulateClickEvent(confirmButton());
+    await vi.waitFor(() => expect(editExportedChatInvite).toHaveBeenCalled());
+    expect(editExportedChatInvite.mock.calls[0][0].expireDate).toBe(SERVER_NOW + 24 * HOUR);
   });
 
   const chooseAnHour = () => {
@@ -240,7 +305,7 @@ describe('the expiry, by the server\'s clock', () => {
     chooseAnHour();
     setDeviceClock(SERVER_NOW + HOUR + 20 - mocks.serverTimeOffset);
     expiryRow().click();
-    const {initDate, onPick} = mocks.showDatePickerPopup.mock.lastCall[0];
+    const {initDate, onPick} = mocks.showDatePickerPopup.mock.lastCall![0];
     onPick(initDate.getTime() / 1000 - initDate.getSeconds());
     expect(await save()).toBe(SERVER_NOW + HOUR + 45);
   });

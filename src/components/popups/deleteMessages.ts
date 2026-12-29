@@ -1,6 +1,6 @@
 import rootScope from '@lib/rootScope';
 import {addCancelButton} from './indexTsx';
-import showPeerPopup, {PopupPeerButtonCallbackCheckboxes, PopupPeerOptions} from '@components/popups/peer';
+import showPeerPopup, {PopupPeerButton, PopupPeerButtonCallbackCheckboxes, PopupPeerOptions, wrapPopupDescription} from '@components/popups/peer';
 import {ChatType} from '@components/chat/chatType';
 import {i18n, LangPackKey} from '@lib/langPack';
 import hasRights from '@appManagers/utils/chats/hasRights';
@@ -8,11 +8,16 @@ import wrapPeerTitle from '@components/wrappers/peerTitle';
 import {Message, MessageMedia} from '@layer';
 import {formatFullSentTime} from '@helpers/date';
 import showDeleteMegagroupMessagesPopup from '@components/popups/deleteMegagroupMessages';
+import {isGroupOwnAuthor} from '@components/popups/deleteMegagroupMessagesActions';
+import {getAuthorPeerIds} from '@components/popups/deleteMegagroupMessagesShared';
 import getParticipantPeerId from '@appManagers/utils/chats/getParticipantPeerId';
 import namedPromises from '@helpers/namedPromises';
 import isEphemeralMessage from '@appManagers/utils/messages/isEphemeralMessage';
 import {bindManagersToSession} from '@lib/accounts/bindManagersToAccount';
 import {getServerTime} from '@stores/serverTime';
+import tsNow from '@helpers/tsNow';
+import getPaidSuggestedPostType from '@appManagers/utils/messages/getPaidSuggestedPostType';
+import getPaidPostTerm, {getPaidPostTermHours} from '@helpers/paidPostTerm';
 
 export default async function showDeleteMessagesPopup(
   peerId: PeerId,
@@ -40,7 +45,7 @@ export default async function showDeleteMessagesPopup(
   const isEphemeral = type === ChatType.Welcome ||
     (!!messages.length && messages.every(isEphemeralMessage));
   const isMegagroup = await managers.appPeersManager.isMegagroup(peerId);
-  if(!isEphemeral && isMegagroup && !messages.some((message) => message.pFlags.out)) {
+  if(!isEphemeral && isMegagroup && !messages.some((message) => message?.pFlags?.out)) {
     const participants = await managers.appProfileManager.getParticipants({
       id: peerId.toChatId(),
       filter: {_: 'channelParticipantsAdmins'},
@@ -48,12 +53,15 @@ export default async function showDeleteMessagesPopup(
     });
 
     const foundAdmin = messages.some((message) => {
-      return participants.participants.some((participant) => getParticipantPeerId(participant) === message.fromId);
+      return !!message && participants.participants.some((participant) => getParticipantPeerId(participant) === message.fromId);
     });
 
-    if(!foundAdmin) {
+    const moderateMessages = messages.filter((message): message is Message.message | Message.messageService => !!message);
+    const foundOwnAuthor = !foundAdmin &&
+      (await Promise.all(getAuthorPeerIds(moderateMessages).map((author) => isGroupOwnAuthor(managers, peerId, author)))).includes(true);
+    if(!foundAdmin && !foundOwnAuthor && moderateMessages.length) {
       showDeleteMegagroupMessagesPopup({
-        messages,
+        messages: moderateMessages,
         onConfirm
       });
       return;
@@ -62,7 +70,7 @@ export default async function showDeleteMessagesPopup(
 
   const callback = (
     e: MouseEvent,
-    checked: PopupPeerButtonCallbackCheckboxes,
+    checked?: PopupPeerButtonCallbackCheckboxes,
     revoke?: boolean
   ) => {
     onConfirm?.();
@@ -71,7 +79,7 @@ export default async function showDeleteMessagesPopup(
     } else if(type === ChatType.Welcome) {
       managers.appMessagesManager.deleteWelcomeMessages(peerId, mids);
     } else {
-      const needRevoke = !!checked.size || revoke;
+      const needRevoke = !!checked?.size || revoke;
       if(peerId.isUser() && needRevoke && canRevoke.length !== mids.length) {
         managers.appMessagesManager.deleteMessages(peerId, canRevoke, true);
         managers.appMessagesManager.deleteMessages(peerId, mids.filter((mid) => !canRevoke.includes(mid)), false);
@@ -81,13 +89,13 @@ export default async function showDeleteMessagesPopup(
     }
   };
 
-  const buttons: PopupPeerOptions['buttons'] = [{
+  const buttons: PopupPeerButton[] = [{
     langKey: 'Delete',
     isDanger: true,
     callback
   }];
   const checkboxes: PopupPeerOptions['checkboxes'] = [];
-  let title: LangPackKey, titleArgs: any[], description: LangPackKey, descriptionArgs: any[];
+  let title: LangPackKey, titleArgs: any[] | undefined, description: LangPackKey, descriptionArgs: any[] | undefined;
   const isSingleMessage = mids.length === 1;
   if(isSingleMessage) {
     title = 'DeleteSingleMessagesTitle';
@@ -146,7 +154,7 @@ export default async function showDeleteMessagesPopup(
     if(chat._ === 'chat') {
       canRevoke = _hasRights ? canRevoke : canRevoke.filter((mid, idx) => {
         const message = messages[idx];
-        return message.fromId === rootScope.myId;
+        return message?.fromId === rootScope.myId;
       });
 
       if(canRevoke.length) {
@@ -164,7 +172,7 @@ export default async function showDeleteMessagesPopup(
         }
       }
     } else {
-      let foundGiveaway: MessageMedia.messageMediaGiveaway;
+      let foundGiveaway: MessageMedia.messageMediaGiveaway | undefined;
       messages.find((message) => {
         return message &&
           (message as Message.message).media?._ === 'messageMediaGiveaway' &&
@@ -182,6 +190,28 @@ export default async function showDeleteMessagesPopup(
     }
   }
 
+  let losses: HTMLElement[] | undefined;
+  const paidPostTerm = getPaidPostTerm();
+  const lostTypes = new Set(messages
+  .filter((message) => !!message && tsNow(true) - message.date <= paidPostTerm)
+  .map(getPaidSuggestedPostType));
+  const lost = (['stars', 'ton'] as const).filter((type) => lostTypes.has(type)).map((type): {title: LangPackKey, text: LangPackKey} => type === 'ton' ?
+    {title: 'SuggestedPosts.DeletePaid.TitleTON', text: 'SuggestedPosts.DeletePaid.TextTON'} :
+    {title: 'SuggestedPosts.DeletePaid.TitleStars', text: 'SuggestedPosts.DeletePaid.TextStars'});
+  if(lost.length) {
+    const getTermArgs = () => [i18n('Hours', [getPaidPostTermHours()])];
+    if(isSingleMessage) {
+      title = lost[0].title;
+      description = lost[0].text;
+      descriptionArgs = getTermArgs();
+    } else {
+      // * what the others deleted with it need said (their number, a giveaway among them) stays
+      losses = lost.map(({text}) => wrapPopupDescription(text, getTermArgs()));
+    }
+
+    buttons[0].langKey = 'SuggestedPosts.DeletePaid.Confirm';
+  }
+
   addCancelButton(buttons);
 
   showPeerPopup('popup-delete-chat', {
@@ -191,6 +221,7 @@ export default async function showDeleteMessagesPopup(
     titleLangArgs: titleArgs,
     descriptionLangKey: description,
     descriptionLangArgs: descriptionArgs,
+    content: losses,
     buttons,
     checkboxes
   });

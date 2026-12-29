@@ -2,6 +2,7 @@ import {createEffect, createMemo, createRoot, createSignal, on, onCleanup} from 
 
 import accumulate from '@helpers/array/accumulate';
 import noop from '@helpers/noop';
+import pause from '@helpers/schedulers/pause';
 import withTimeout from '@helpers/schedulers/withTimeout';
 import DEBUG from '@config/debug';
 
@@ -21,6 +22,13 @@ type UseAutoLockArgs = {
 const SITE_IN_USE_LOCK = 'tweb-site-in-use';
 
 const SETTINGS_READ_WAIT = 5e3;
+// for the other workers to answer `checkHold`
+const RELEASE_WAIT = 500;
+
+// Both clocks, the longer time counts: `performance.now()` stands still in some systems while the computer sleeps, and `Date.now()` can be set back
+type Moment = {date: number, ticks: number};
+const getMoment = (): Moment => ({date: Date.now(), ticks: performance.now()});
+const getElapsed = (from: Moment) => Math.max(Date.now() - from.date, performance.now() - from.ticks);
 
 export const useAutoLock = ({getPort, onLock}: UseAutoLockArgs) => createRoot((dispose) => {
   const [areAllIdle, setAreAllIdle] = createSignal(true);
@@ -33,7 +41,7 @@ export const useAutoLock = ({getPort, onLock}: UseAutoLockArgs) => createRoot((d
   const isInUse = createMemo(() => !areAllIdle() || uninteruptableActivities() > 0);
 
   // the auto-lock time as stored, read anew each time: a tab of another worker may change it meanwhile. Settings that cannot be read in time (a database that hangs) leave it as last read
-  let autoLockTimeoutRead: number;
+  let autoLockTimeoutRead: number | undefined;
   const getAutoLockTimeout = async() => {
     const settings = await withTimeout(commonStateStorage.get('settings', false), SETTINGS_READ_WAIT).catch(noop);
     if(settings) {
@@ -45,15 +53,15 @@ export const useAutoLock = ({getPort, onLock}: UseAutoLockArgs) => createRoot((d
   };
   getAutoLockTimeout();
 
-  const timeLeft = (from: number, timeout: number) => timeout ? from + timeout - performance.now() : 0;
+  const timeLeft = (from: Moment, timeout: number | undefined) => timeout ? timeout - getElapsed(from) : 0;
 
-  const waitAutoLockTime = (from: number, signal: AbortSignal) => new Promise<boolean>((resolve) => {
+  const waitAutoLockTime = (from: Moment, signal: AbortSignal) => new Promise<boolean>((resolve) => {
     if(signal.aborted) {
       resolve(false);
       return;
     }
 
-    let timer: number;
+    let timer: number | undefined;
     const onAbort = () => {
       self.clearTimeout(timer);
       resolve(false);
@@ -79,14 +87,14 @@ export const useAutoLock = ({getPort, onLock}: UseAutoLockArgs) => createRoot((d
   const channel = createBroadcastChannelWrapper<AutoLockChannelEvents>(AUTO_LOCK_CHANNEL);
 
   // this worker's hold of SITE_IN_USE_LOCK: while one of its tabs is in use, and the auto-lock time after - whether it is locked itself or not, another worker may not be. Checked against the time as stored now on its own timer, and once told on AUTO_LOCK_CHANNEL: a time shortened in another worker's tab has to count here too
-  let releaseInUse: () => void, leftAt: number, holdTimer: number, disposed = false;
+  let releaseInUse: (() => void) | undefined, leftAt: Moment | undefined, holdTimer: number | undefined, disposed = false;
   const checkHold = async() => {
     self.clearTimeout(holdTimer);
     let left = Infinity;
     if(!isInUse()) {
       if(leftAt === undefined) return;
       const timeout = await getAutoLockTimeout();
-      if(disposed || isInUse()) return;
+      if(disposed || isInUse() || leftAt === undefined) return;
       left = timeLeft(leftAt, timeout);
     }
 
@@ -105,7 +113,7 @@ export const useAutoLock = ({getPort, onLock}: UseAutoLockArgs) => createRoot((d
 
   createEffect(on(isInUse, (inUse) => {
     if(!inUse) {
-      leftAt = performance.now();
+      leftAt = getMoment();
     }
 
     checkHold();
@@ -118,28 +126,56 @@ export const useAutoLock = ({getPort, onLock}: UseAutoLockArgs) => createRoot((d
     releaseInUse?.();
   });
 
+  const isUsedElsewhere = async() => {
+    const {held = [], pending = []} = await navigator.locks?.query().catch(noop) || {};
+    const count = held.concat(pending).filter((lock) => lock.name === SITE_IN_USE_LOCK && lock.mode === 'shared').length;
+    return count > (releaseInUse ? 1 : 0);
+  };
+
+  // The computer slept through the countdown and its timer is late: a tab has come in use first
+  const lockIfOverdue = async(from: Moment) => {
+    const timeout = await getAutoLockTimeout();
+    if(!timeout || timeLeft(from, timeout) > 0) return;
+
+    if(await isUsedElsewhere()) {
+      // the timers of the other workers are late as well
+      channel.emitVoid('checkHold');
+      await pause(RELEASE_WAIT);
+      if(await isUsedElsewhere()) return;
+    }
+
+    if(!disposed && !isLocked()) onLock();
+  };
+
+  let countFrom: Moment | undefined;
   createEffect(() => {
-    if(isInUse() || isLocked()) return;
+    const countedFrom = countFrom;
+    countFrom = undefined;
+    if(isLocked()) return;
+    if(isInUse()) {
+      countedFrom && lockIfOverdue(countedFrom);
+      return;
+    }
 
     const controller = new AbortController();
     const {signal} = controller;
     onCleanup(() => controller.abort());
 
-    const countFrom = performance.now();
+    const from = countFrom = getMoment();
     (async() => {
-      while(await waitAutoLockTime(countFrom, signal)) {
+      while(await waitAutoLockTime(from, signal)) {
         channel.emitVoid('checkHold');
         const locks = navigator.locks;
         const locked = await locks?.request(SITE_IN_USE_LOCK, {signal}, async() => {
           // Another tab can change the timeout while this worker waits for the exclusive lock.
           const timeout = await getAutoLockTimeout();
-          if(timeLeft(countFrom, timeout) > 0 || !timeout) {
+          if(timeLeft(from, timeout) > 0 || !timeout) {
             return false;
           }
 
           // * a lock is given in turn, so a worker whose tab has come in use while this one waited waits behind it
           const {pending} = await locks.query();
-          if(signal.aborted || pending.some((lock) => lock.name === SITE_IN_USE_LOCK && lock.mode === 'shared')) {
+          if(signal.aborted || pending?.some((lock) => lock.name === SITE_IN_USE_LOCK && lock.mode === 'shared')) {
             return false;
           }
 
@@ -170,10 +206,13 @@ export const useAutoLock = ({getPort, onLock}: UseAutoLockArgs) => createRoot((d
   return {
     dispose,
     toggleUninteruptableActivity: (source: MessageEventSource, activity: string, active: boolean) => {
-      if(!uninteruptableActivitiesMap.has(source)) uninteruptableActivitiesMap.set(source, new Set());
+      let set = uninteruptableActivitiesMap.get(source);
+      if(!set) {
+        uninteruptableActivitiesMap.set(source, set = new Set());
+      }
 
-      if(active) uninteruptableActivitiesMap.get(source).add(activity);
-      else uninteruptableActivitiesMap.get(source).delete(activity);
+      if(active) set.add(activity);
+      else set.delete(activity);
 
       updateActivities();
     },

@@ -11,7 +11,7 @@ import EmojiTab, {EmojiTabCategory, getEmojiFromElement} from '@components/emoti
 import GifsTab from '@components/emoticonsDropdown/tabs/gifs';
 import StickersTab from '@components/emoticonsDropdown/tabs/stickers';
 import {MOUNT_CLASS_TO} from '@config/debug';
-import {hotListen} from '@helpers/hotModule';
+import {hotEffect, hotHost, hotListen, hotReload} from '@helpers/hotModule';
 import findUpClassName from '@helpers/dom/findUpClassName';
 import findUpTag from '@helpers/dom/findUpTag';
 import blurActiveElement from '@helpers/dom/blurActiveElement';
@@ -112,7 +112,7 @@ export class EmoticonsDropdown extends DropdownHover {
 
   private selectTab: ReturnType<typeof horizontalMenu>;
 
-  private savedRange: Range;
+  private savedRange?: Range;
   private tabsToRender: EmoticonsTab[] = [];
   private managers: ReadingManagers;
 
@@ -120,7 +120,7 @@ export class EmoticonsDropdown extends DropdownHover {
 
   private listenerSetter: ListenerSetter;
 
-  private _chatInput: ChatInput;
+  private _chatInput: ChatInput | undefined;
   public textColor: Accessor<string>;
   private _setTextColor: Setter<string>;
 
@@ -129,6 +129,7 @@ export class EmoticonsDropdown extends DropdownHover {
   public animationGroup: AnimationItemGroup;
 
   private destroyed: boolean;
+  private isSendingMedia = false;
 
   protected getCloseDelay(delay: number) {
     return this.element.classList.contains('is-under') && liteMode.isAvailable('motion') ? KEYBOARD_DURATION : delay;
@@ -138,7 +139,7 @@ export class EmoticonsDropdown extends DropdownHover {
     customParentElement?: HTMLElement | (() => HTMLElement),
     getOpenPosition?: () => DOMRectEditable,
     tabsToRender?: EmoticonsTab[],
-    customOnSelect?: (emoji: {element: HTMLElement} & ReturnType<typeof getEmojiFromElement>) => void,
+    customOnSelect?: (emoji: {element: HTMLElement} & AppEmoji) => void,
     animationGroup?: AnimationItemGroup,
     suppressOutClick?: boolean
   } = {}) {
@@ -236,11 +237,11 @@ export class EmoticonsDropdown extends DropdownHover {
     return this.tabs[this.tabId];
   }
 
-  public get chatInput() {
+  public get chatInput(): ChatInput {
     return this._chatInput || hotReloadGuard.appImManager.chat.input;
   }
 
-  public set chatInput(chatInput: ChatInput) {
+  public set chatInput(chatInput: ChatInput | undefined) {
     const changed = this._chatInput !== chatInput;
     this._chatInput = chatInput;
     if(changed && this.chatInput !== undefined) {
@@ -260,7 +261,7 @@ export class EmoticonsDropdown extends DropdownHover {
     return this.tabsToRender.find((tab) => tab instanceof instance) as T;
   }
 
-  public init() {
+  public init?() {
     this.managers = rootScope.managers;
 
     if(!this.tabsToRender.length) {
@@ -288,7 +289,7 @@ export class EmoticonsDropdown extends DropdownHover {
       animationIntersector.checkAnimations(false, this.animationGroup);
     });
 
-    this.searchButton = this.element.querySelector('.emoji-tabs-search');
+    this.searchButton = this.element.querySelector('.emoji-tabs-search')!;
     this.listenerSetter.add(this.searchButton)('click', () => {
       if(this.tabId === this.getTab(StickersTab)?.tabId) {
         if(!hotReloadGuard.appSidebarRight.isTabExists(hotReloadGuard.tabs.AppStickersTab)) {
@@ -301,7 +302,7 @@ export class EmoticonsDropdown extends DropdownHover {
       }
     });
 
-    this.deleteBtn = this.element.querySelector('.emoji-tabs-delete');
+    this.deleteBtn = this.element.querySelector('.emoji-tabs-delete')!;
     attachClickEvent(this.deleteBtn, (e) => {
       cancelEvent(e);
       const input = this.chatInput.messageInput;
@@ -313,6 +314,9 @@ export class EmoticonsDropdown extends DropdownHover {
 
       let range = RichInputHandler.getInstance().getSavedRange(input);
       if(!range) {
+        if(!input.lastChild) {
+          return;
+        }
         range = input.ownerDocument.createRange();
         range.setStartAfter(input.lastChild);
       }
@@ -320,7 +324,7 @@ export class EmoticonsDropdown extends DropdownHover {
       const newRange = range.cloneRange();
       if(range.collapsed) {
         const {node, offset} = getCaretPosF(input, range.endContainer, range.endOffset);
-        let newStartNode: Node;
+        let newStartNode: Node | null;
         if(offset) {
           newStartNode = node;
         } else {
@@ -333,6 +337,10 @@ export class EmoticonsDropdown extends DropdownHover {
 
           }
 
+          if(!newStartNode) {
+            return;
+          }
+
           if(newStartNode.nodeType === newStartNode.ELEMENT_NODE && !(newStartNode as HTMLElement).isContentEditable) {
             return;
           }
@@ -341,16 +349,17 @@ export class EmoticonsDropdown extends DropdownHover {
         if(newStartNode.nodeType === newStartNode.ELEMENT_NODE && (newStartNode as any).tagName === 'IMG') {
           newRange.selectNode(newStartNode);
         } else {
-          const text = [...newStartNode.textContent];
+          const textContent = newStartNode.textContent || '';
+          const text = [...textContent];
           let t: string;
           if(offset) {
             let length = 0;
-            t = text.find((text) => (length += text.length, length >= offset));
+            t = text.find((text) => (length += text.length, length >= offset)) || '';
           } else {
             t = text.pop() || '';
           }
 
-          const newOffset = offset ? offset - t.length : newStartNode.textContent.length - t.length;
+          const newOffset = offset ? offset - t.length : textContent.length - t.length;
           newRange.setStart(newStartNode, newOffset);
         }
       }
@@ -375,7 +384,7 @@ export class EmoticonsDropdown extends DropdownHover {
     this.tabs[INIT_TAB_ID].init?.();
 
     if(!IS_TOUCH_SUPPORTED) {
-      let lastMouseMoveEvent: MouseEvent, mouseMoveTarget: HTMLElement;
+      let lastMouseMoveEvent: MouseEvent | undefined, mouseMoveTarget: HTMLElement | undefined;
       const onMouseMove = (e: MouseEvent) => {
         lastMouseMoveEvent = e;
       };
@@ -420,7 +429,7 @@ export class EmoticonsDropdown extends DropdownHover {
     this.listenerSetter.add(hotReloadGuard.appImManager)('peer_changed', onPeerChanged);
     onPeerChanged();
 
-    const ret = super.init();
+    const ret = super.init?.();
     this.init = undefined;
     return ret;
   }
@@ -453,7 +462,10 @@ export class EmoticonsDropdown extends DropdownHover {
 
     const action = rights[id];
     if(action && !this.rights[action]) {
-      toastNew({langPackKey: POSTING_NOT_ALLOWED_MAP[action]});
+      const langPackKey = POSTING_NOT_ALLOWED_MAP[action];
+      if(langPackKey) {
+        toastNew({langPackKey});
+      }
       return false;
     }
 
@@ -501,7 +513,7 @@ export class EmoticonsDropdown extends DropdownHover {
   ) => {
     let jumpedTo = -1;
 
-    const scrollToTab = (tab: typeof prevTab, f?: boolean) => {
+    const scrollToTab = (tab: StickersTabCategory<any>, f?: boolean) => {
       const m = tab.menuScroll || menuScroll;
       if(m) {
         m.scrollIntoViewNew({
@@ -517,7 +529,7 @@ export class EmoticonsDropdown extends DropdownHover {
     };
 
     const setActive = (tab: typeof prevTab, scroll = true) => {
-      if(tab === prevTab) {
+      if(!tab || tab === prevTab) {
         return false;
       }
 
@@ -526,7 +538,7 @@ export class EmoticonsDropdown extends DropdownHover {
         prevTab.elements.menuTab.classList.remove('active');
         if(prevTab.menuScroll && prevTab.menuScroll !== tab.menuScroll) {
           f = true;
-          prevTab.menuScroll.container.parentElement.classList.remove('active');
+          prevTab.menuScroll.container.parentElement?.classList.remove('active');
           prevTab.menuScroll.scrollIntoViewNew({
             element: prevTab.menuScroll.firstElementChild as HTMLElement,
             forceDirection: scroll ? undefined : FocusDirection.Static,
@@ -540,13 +552,16 @@ export class EmoticonsDropdown extends DropdownHover {
       tab.elements.menuTab.classList.add('active');
 
       if(tab.menuScroll) {
-        tab.menuScroll.container.parentElement.classList.add('active');
-        scroll && menuScroll.scrollIntoViewNew({
-          element: tab.menuScroll.container.parentElement,
-          position: 'center',
-          axis: 'x',
-          ...scrollOptions
-        });
+        const parentElement = tab.menuScroll.container.parentElement;
+        if(parentElement) {
+          parentElement.classList.add('active');
+          scroll && menuScroll?.scrollIntoViewNew({
+            element: parentElement,
+            position: 'center',
+            axis: 'x',
+            ...scrollOptions
+          });
+        }
       }
 
       if(prevTab) {
@@ -559,7 +574,7 @@ export class EmoticonsDropdown extends DropdownHover {
     };
 
     const setActiveStatic = (tab: typeof prevTab) => {
-      if(prevTab?.local) {
+      if(!tab || prevTab?.local) {
         return;
       }
 
@@ -604,12 +619,20 @@ export class EmoticonsDropdown extends DropdownHover {
           return;
         }
 
-        target = target.firstElementChild.firstElementChild as HTMLElement;
+        const firstChild = target.firstElementChild?.firstElementChild as HTMLElement | null | undefined;
+        if(!firstChild) {
+          return;
+        }
+
+        target = firstChild;
       }
 
       const which = whichChild(target);
 
       const tab = emoticons.getCategoryByMenuTab(target);
+      if(!tab) {
+        return;
+      }
 
       if(setActive(tab)) {
       }
@@ -643,26 +666,36 @@ export class EmoticonsDropdown extends DropdownHover {
 
     const a = scrollable.onAdditionalScroll ? scrollable.onAdditionalScroll.bind(scrollable) : noop;
     scrollable.onAdditionalScroll = () => {
-      emoticons.content.parentElement.classList.toggle('no-border-top',
+      emoticons.content.parentElement?.classList.toggle('no-border-top',
         scrollable.scrollPosition <= 0 ||
         emoticons.container.classList.contains('is-searching')
       );
       a();
     };
 
-    emoticons.content.parentElement.classList.add('no-border-top');
+    emoticons.content.parentElement?.classList.add('no-border-top');
 
     return {stickyIntersector, setActive, setActiveStatic};
   };
 
-  public onMediaClick = async(e: {target: EventTarget | Element}, clearDraft = false, silent?: boolean, ignoreNoPremium?: boolean) => {
+  public onMediaClick = async(e: {target: EventTarget | Element | null}, clearDraft = false, silent?: boolean, ignoreNoPremium?: boolean) => {
+    if(!e.target) return false;
     const target = findUpTag(e.target as HTMLElement, 'DIV');
     if(!target) return false;
 
     const docId = target.dataset.docId;
     if(!docId) return false;
 
-    return this.sendDocId({document: docId, clearDraft, silent, target, ignoreNoPremium});
+    // the second click of a double click comes while the first one's media is being sent, or the panel is fading out
+    const isInPanel = !!this.element?.contains(target);
+    if(isInPanel && (this.isSendingMedia || !this.isActive())) return false;
+
+    try {
+      this.isSendingMedia ||= isInPanel;
+      return await this.sendDocId({document: docId, clearDraft, silent, target, ignoreNoPremium});
+    } finally {
+      if(isInPanel) this.isSendingMedia = false;
+    }
   };
 
   public async sendDocId(options: Parameters<ChatInput['sendMessageWithDocument']>[0]) {
@@ -710,7 +743,7 @@ export class EmoticonsDropdown extends DropdownHover {
 
   private getGoodRange() {
     const sel = getAppWindow().getSelection();
-    if(sel.rangeCount && getAppWindow().document.activeElement === this.chatInput?.messageInput) {
+    if(sel?.rangeCount && getAppWindow().document.activeElement === this.chatInput?.messageInput) {
       return sel.getRangeAt(0);
     }
   }
@@ -746,18 +779,54 @@ export class EmoticonsDropdown extends DropdownHover {
 }
 
 // one panel per account the tab shows; the export is a live binding, so an account switch swaps the instance for every importer
-const shown = {dropdown: new EmoticonsDropdown()};
+const shown = {dropdown: createShown(), bindings: import.meta.hot && new Set<(dropdown: EmoticonsDropdown) => void>()};
 let emoticonsDropdown = shown.dropdown;
 MOUNT_CLASS_TO.emoticonsDropdown = emoticonsDropdown;
 
-hotListen(import.meta.hot, rootScope, 'account_switched', () => {
-  if(emoticonsDropdown.init) {
-    return;
-  }
+// a hot update gives the module a binding of its own, and the importers stay with theirs
+if(import.meta.hot) hotEffect(import.meta.hot, () => {
+  shown.bindings!.add((dropdown) => emoticonsDropdown = dropdown);
+  return () => {};
+});
 
-  emoticonsDropdown.destroy();
-  emoticonsDropdown = shown.dropdown = new EmoticonsDropdown();
+function createShown() {
+  const dropdown = new EmoticonsDropdown();
+  // its tabs are put together once: made anew, it opens as it was, in the chat that is opened again with its button
+  if(import.meta.hot) hotHost(import.meta.hot, dropdown.getElement(), {whole: true, rerender: async() => {
+    const {appImManager} = hotReloadGuard;
+    if(dropdown['_chatInput']) {
+      hotReload('/src/components/emoticonsDropdown/index.ts', 'it is of another field than the chat\'s');
+      return;
+    }
+
+    const isOpen = dropdown.isActive(), tabId = dropdown['tabId'];
+    // by the button, not by the pointer over it: the next press of the button is to close it
+    const isPressed = IS_TOUCH_SUPPORTED || dropdown['ignoreMouseOut'].has('click');
+    void dropdown.toggle(false);
+    replaceShown();
+    await appImManager.reopenChat(appImManager.chat);
+    if(!isOpen) return;
+    const {dropdown: next} = shown;
+    const opened = new Promise<void>((resolve) => next.addEventListener('openAfterLayout', () => resolve(), {once: true}));
+    if(isPressed) simulateClickEvent(appImManager.chat.input.btnToggleEmoticons);
+    else void next.toggle(true);
+    await opened;
+    // the rights to the other tabs are not known before
+    await next['checkRights']();
+    if(tabId > 0) next['selectTab'](tabId, false);
+  }});
+  return dropdown;
+}
+
+function replaceShown() {
+  shown.dropdown.destroy();
+  emoticonsDropdown = shown.dropdown = createShown();
+  if(import.meta.hot) shown.bindings!.forEach((bind) => bind(shown.dropdown));
   MOUNT_CLASS_TO.emoticonsDropdown = emoticonsDropdown;
+}
+
+hotListen(import.meta.hot, rootScope, 'account_switched', () => {
+  if(!emoticonsDropdown.init) replaceShown();
 });
 
 export {emoticonsDropdown as default};

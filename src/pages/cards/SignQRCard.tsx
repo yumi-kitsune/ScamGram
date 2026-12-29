@@ -1,4 +1,4 @@
-import {onCleanup, onMount} from 'solid-js';
+import {createSignal, onCleanup, onMount} from 'solid-js';
 
 import Button from '@components/buttonTsx';
 import LanguageChangeButton from '@components/languageChangeButton';
@@ -19,8 +19,10 @@ import AccountController from '@lib/accounts/accountController';
 import rootScope from '@lib/rootScope';
 
 import AuthCard from '@/pages/AuthCard';
+import AuthCardError from '@/pages/AuthCardError';
 import {CardSpec, useAuthFlow} from '@/pages/authFlow';
 import styles from '@/pages/authFlow.module.scss';
+import tooManyAttempts from '@/pages/tooManyAttempts';
 
 if(import.meta.hot) import.meta.hot.accept();
 
@@ -34,9 +36,10 @@ const EXPIRY_MARGIN = 2;
 export default function SignQRCard(_props: {spec: Spec}) {
   const {accountNumber, managers, navigate, toIm} = useAuthFlow();
 
-  let stickerHost: HTMLDivElement;
+  let stickerHost!: HTMLDivElement;
   let preloader: HTMLElement | undefined;
   let stopped = false;
+  const [error, setError] = createSignal<HTMLElement>();
 
   let lastDrawnToken: Uint8Array | number[] | undefined;
   // * the order of the codes painted: by token (`gen`, a new token's code is newer than any repaint of an older one),
@@ -92,7 +95,10 @@ export default function SignQRCard(_props: {spec: Spec}) {
       stopped ||
       (canShow && !(await canShow())) ||
       !canvas.isConnected ||
-      canvases().some((element) => (element as HTMLElement).style.visibility !== 'hidden' && isNewer(paintOrders.get(element), order))
+      canvases().some((element) => {
+        const elementOrder = paintOrders.get(element);
+        return (element as HTMLElement).style.visibility !== 'hidden' && !!elementOrder && isNewer(elementOrder, order);
+      })
     ) {
       canvas.remove();
       return false;
@@ -106,7 +112,10 @@ export default function SignQRCard(_props: {spec: Spec}) {
       preloader = undefined;
     }
 
-    canvases().forEach((element) => isNewer(order, paintOrders.get(element)) && element.remove());
+    canvases().forEach((element) => {
+      const elementOrder = paintOrders.get(element);
+      if(elementOrder && isNewer(order, elementOrder)) element.remove();
+    });
 
     lastDrawnToken = token;
     lastDrawnGen = gen;
@@ -132,7 +141,9 @@ export default function SignQRCard(_props: {spec: Spec}) {
   async function iterate(QRCodeStyling: Promise<any>, isLoop: boolean): Promise<boolean> {
     try {
       const userIds = await AccountController.getUserIds();
-      let loginToken = await managers.appAccountManager.exportLoginToken(userIds.map((userId) => userId.toUserId()));
+      let loginToken = await managers.appAccountManager.exportLoginToken(
+        userIds.filter((userId): userId is PeerId => userId !== undefined).map((userId) => userId.toUserId())
+      );
 
       if(loginToken._ === 'auth.loginTokenMigrateTo') {
         if(!migratedDcId) {
@@ -199,6 +210,8 @@ export default function SignQRCard(_props: {spec: Spec}) {
         default:
           console.error('SignQRCard: default error:', err);
           stopped = true;
+          stickerHost.replaceChildren(); // the spinner, or a code that has run out
+          setError(tooManyAttempts(err as ApiError) ?? i18n('Error.AnError'));
           break;
       }
 
@@ -245,6 +258,7 @@ export default function SignQRCard(_props: {spec: Spec}) {
         </MediaHeader>
       }
     >
+      <AuthCardError content={error()} />
       {helpList}
       <Button
         class="btn-primary btn-secondary btn-primary-transparent primary"

@@ -8,6 +8,7 @@ import {createSignal, For} from 'solid-js';
 import {render} from 'solid-js/web';
 import type {Message, MessageAction} from '@layer';
 import rootScope from '@lib/rootScope';
+import {hotHost} from '@helpers/hotModule';
 import WalletChatCard from '@components/wallet/chatCard';
 import styles from '@components/popupSandbox/sandbox.module.scss';
 
@@ -49,7 +50,7 @@ export function mountWalletChatCards(options: {
     pFlags: {out: out || undefined, ...flags},
     action,
     pending
-  } as Message.messageService);
+  } as Message.messageService & {mid: number});
 
   const payload = btoa(String.fromCharCode(...new Uint8Array(96)));
   const delivered = make(true, transfer('24996000000', {transaction_id: ''}), {is_outgoing: true}, true);
@@ -103,7 +104,7 @@ export function mountWalletChatCards(options: {
   }
 
   const timeout = scene ? undefined : window.setTimeout(() => {
-    const served = {...delivered, id: delivered.mid + 1e6, mid: delivered.mid + 1e6, pFlags: {out: true as const}, pending: undefined as boolean};
+    const served = {...delivered, id: delivered.mid + 1e6, mid: delivered.mid + 1e6, pFlags: {out: true as const}, pending: undefined};
     rootScope.dispatchEvent('message_sent', {
       storageKey: `${peerId}_history`,
       tempId: delivered.mid,
@@ -119,12 +120,18 @@ export function mountWalletChatCards(options: {
     });
   }, SETTLE_AFTER);
 
-  return () => {
+  let close = () => {
     clearTimeout(timeout);
     timeouts.forEach((item) => clearTimeout(item));
     dispose();
     container.remove();
   };
+  if(import.meta.hot) hotHost(import.meta.hot, container, {rerender: () => {
+    close();
+    close = mountWalletChatCards(options);
+  }});
+
+  return () => close();
 }
 
 export async function mountWalletAddressMessage(options: {address: string}) {
@@ -196,7 +203,7 @@ export async function mountWalletChatTexts(options: {
     date: Math.floor(Date.now() / 1000),
     pFlags: {out: out || undefined},
     action: {_: 'messageActionGramTransfer', pFlags: {}, amount, peer_address: address, transaction_id: 'sandbox:' + mid, ...extra}
-  } as Message.messageService);
+  } as Message.messageService & {mid: number});
 
   const payload = btoa(String.fromCharCode(...new Uint8Array(96)));
   const messages = [

@@ -4,6 +4,7 @@ import {applyColorOnContext} from '@lib/lottie/lottiePlayer';
 import rootScope from '@lib/rootScope';
 import getStickerThumbKey from '@lib/storages/utils/thumbs/getStickerThumbKey';
 import customProperties from '@helpers/dom/customProperties';
+import {KEPT_IN_MEMORY} from '@helpers/canvas/onCanvasRestored';
 import {bindManagersToSession} from '@lib/accounts/bindManagersToAccount';
 
 const savingLottiePreview: {[docId: DocId]: {width: number, height: number}} = {};
@@ -14,7 +15,7 @@ export function isSavingLottiePreview(doc: MyDocument, toneIndex: number | strin
   return saving && saving.width >= width && saving.height >= height;
 }
 
-let sharedCanvas: HTMLCanvasElement, sharedContext: CanvasRenderingContext2D;
+let sharedCanvas: HTMLCanvasElement, sharedContext: CanvasRenderingContext2D | null;
 const createCanvas = () => {
   rootScope.addEventListener('theme_changed', () => {
     rootScope.managers.thumbsStorage.clearColoredStickerThumbs();
@@ -28,7 +29,8 @@ const createCanvas = () => {
   });
 
   sharedCanvas = document.createElement('canvas');
-  sharedContext = sharedCanvas.getContext('2d');
+  // `toBlob` reads it at once: from the GPU, that holds the main thread till the GPU's queue is done, for every new sticker of a scroll
+  sharedContext = sharedCanvas.getContext('2d', KEPT_IN_MEMORY);
 };
 
 export async function saveLottiePreview(doc: MyDocument, canvas: HTMLCanvasElement | ImageBitmap, toneIndex: number | string) {
@@ -58,16 +60,21 @@ export async function saveLottiePreview(doc: MyDocument, canvas: HTMLCanvasEleme
       createCanvas();
     }
 
+    const context = sharedContext;
+    if(!context) {
+      return;
+    }
+
     sharedCanvas.width = width;
     sharedCanvas.height = height;
-    sharedContext.drawImage(canvas, 0, 0, width, height);
+    context.drawImage(canvas, 0, 0, width, height);
     if(typeof(toneIndex) === 'string') {
-      applyColorOnContext(sharedContext, customProperties.getProperty(toneIndex), 0, 0, width, height);
+      applyColorOnContext(context, customProperties.getProperty(toneIndex), 0, 0, width, height);
     }
     canvas = sharedCanvas;
   }
 
-  const promise = new Promise<Blob>((resolve) => {
+  const promise = new Promise<Blob | null>((resolve) => {
     canvas.toBlob((blob) => resolve(blob));
   });
 

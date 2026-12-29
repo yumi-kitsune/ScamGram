@@ -15,7 +15,7 @@ import {PROXY_LINK_TYPES} from '@lib/richTextProcessor/wrapUrl';
 import assumeType from '@helpers/assumeType';
 import findUpAttribute from '@helpers/dom/findUpAttribute';
 import findUpClassName from '@helpers/dom/findUpClassName';
-import {User, AttachMenuPeerType, MessagesBotApp, BotApp, ChatlistsChatlistInvite, Chat, InputInvoice} from '@layer';
+import {AuthSentCode, User, AttachMenuPeerType, MessagesBotApp, BotApp, ChatlistsChatlistInvite, Chat, InputInvoice} from '@layer';
 import {i18n, LangPackKey, _i18n} from '@lib/langPack';
 import {PHONE_NUMBER_REG_EXP} from '@lib/richTextProcessor';
 import {isWebAppNameValid} from '@lib/richTextProcessor/validators';
@@ -41,15 +41,18 @@ import {getMiddleware} from '@helpers/middleware';
 import anchorCallback from '@helpers/dom/anchorCallback';
 import showStarGiftInfoPopup from '@components/popups/starGiftInfo';
 import noop from '@helpers/noop';
+import getOAuthUrl from '@lib/richTextProcessor/getOAuthUrl';
 import appSidebarRight from '@components/sidebarRight';
 import pause from '@helpers/schedulers/pause';
 import namedPromises from '@helpers/namedPromises';
 import {openInstantViewInAppBrowser} from '@components/browser';
 import SolidJSHotReloadGuardProvider, {registerHotReloadGuard} from '@lib/solidjs/hotReloadGuardProvider';
+import canInviteToBot from '@appManagers/utils/users/canInviteToBot';
 import cancelEvent from '@helpers/dom/cancelEvent';
 import appSidebarLeft from '@components/sidebarLeft';
 import {AppContactsTab} from '@components/solidJsTabs/tabs';
 import {AppNewChannelTab} from '@components/solidJsTabs/tabs';
+import showConfirmPhonePopup from '@components/popups/confirmPhone';
 import showCreateContactPopup from '@components/popups/createContact';
 import createNewGroupTab from '@components/sidebarLeft/tabs/createNewGroupTab';
 import {AppEditProfileTab, AppSettingsTab, getEditProfileInitArgs} from '@components/solidJsTabs';
@@ -72,10 +75,13 @@ import wrapRichText from '@lib/richTextProcessor/wrapRichText';
 import {getManagersSession, isSessionLeaving} from '@lib/accounts/getCurrentAccount';
 import {isWalletReleased} from '@lib/wallet/release';
 import {tryDecodeURIComponent} from '@helpers/string/parseUriParams';
+import preventInlineBotQuery from '@lib/richTextProcessor/preventInlineBotQuery';
 import type {AppManagers} from '@lib/managers';
 import splitBotLinkList from '@appManagers/utils/bots/splitBotLinkList';
+import {ChatType} from '@components/chat/chatType';
 import forgetSettledRequest from '@helpers/forgetSettledRequest';
 import {paymentFinished} from '@components/popups/paymentHandle';
+import {appState} from '@stores/appState';
 
 /** For a lookup whose failure is only a miss: any error is one but MIDDLEWARE, the end of the account session it was asked in - the flow stops there rather than go on as a miss on the account the tab shows now */
 const missUnlessSessionEnded = (err: ApiError): undefined => {
@@ -117,12 +123,26 @@ const showUnsupportedLinkToast = () => {
 
 const VIDEO_TIMESTAMP_REG_EXP = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/;
 /** Where a link's video plays from (`?t=`): seconds, or the `1h2m3s` form, read as tdesktop's ParseVideoTimestamp reads it. Any other value is taken as before */
-const parseLinkVideoTimestamp = (t: string) => {
-  const match = t && t.match(VIDEO_TIMESTAMP_REG_EXP);
+const parseLinkVideoTimestamp = (t?: string): number | undefined => {
+  if(t === undefined) return undefined;
+  const match = t.match(VIDEO_TIMESTAMP_REG_EXP);
   return match ?
     (+match[1] || 0) * 3600 + (+match[2] || 0) * 60 + (+match[3] || 0) :
-    t && +t;
+    +t;
 };
+
+/** The affiliate's code comes as `ref`, or inside the start parameter after a prefix the server names (Android's default until it does) */
+const getLinkReferer = ({ref, start, startapp}: {ref?: string, start?: string, startapp?: string}) => {
+  if(ref) {
+    return ref;
+  }
+
+  const param = start || startapp || '';
+  const prefix = (appState.appConfig?.starref_start_param_prefixes ?? ['_tgr_']).find((prefix) => param.startsWith(prefix));
+  return prefix ? param.slice(prefix.length) : undefined;
+};
+
+const isOAuthAnchor = (element?: HTMLAnchorElement) => !!element && !!getOAuthUrl(element.href);
 
 export class InternalLinkProcessor {
   protected managers: TabManagers;
@@ -130,6 +150,7 @@ export class InternalLinkProcessor {
   // the payment form of an invoice, one a slug at a time in an account session (tdesktop's CheckoutProcess::Start): asked for again while it is being opened or is open, the same one is the answer
   private invoicesBySession: WeakMap<object, Map<string, Promise<PopupPaymentHandle>>> = new WeakMap();
   private tagSearchVersion = 0;
+  private sendingConfirmPhoneCode = false;
 
   public showUsernameResolveError(err: ApiError) {
     if(err.type === 'USERNAME_NOT_OCCUPIED') {
@@ -155,14 +176,22 @@ export class InternalLinkProcessor {
 
     addAnchorListener<{}>({
       name: 'showMaskedAlert',
-      callback: ({element}) => confirmOpenLink(element)
+      callback: ({element}) => element && !isOAuthAnchor(element) && confirmOpenLink(element)
+    });
+
+    // * a link that confirms a login works only when the app is opened with it (AppImManager.openLaunchUrl): pressed
+    // * inside the app it does nothing (tdesktop's InternalPassportOrOAuthLink)
+    addAnchorListener<{}>({
+      name: 'oauth',
+      protocol: 'tg',
+      callback: noop
     });
 
     addAnchorListener<{}>({
       name: 'unknownDeepLink',
       noPathnameParams: true,
       noUriParams: true,
-      callback: ({element}) => this.processUnknownDeepLink(element)
+      callback: ({element}) => element && this.processUnknownDeepLink(element)
     });
 
     // a proxy to connect to (t.me/proxy?…, tg://socks?…): a browser cannot reach Telegram through one, so it is a link this client does not open, never the profile @proxy
@@ -170,6 +199,10 @@ export class InternalLinkProcessor {
       addAnchorListener({name, noPathnameParams: true, noUriParams: true, callback: showUnsupportedLinkToast});
       addAnchorListener({name, protocol: 'tg', noPathnameParams: true, noUriParams: true, callback: showUnsupportedLinkToast});
     });
+
+    const onConfirmPhoneLink = ({uriParams}: {uriParams: {phone?: string, hash?: string}}) => this.confirmPhone(uriParams);
+    addAnchorListener({name: 'confirmphone', noPathnameParams: true, callback: onConfirmPhoneLink});
+    addAnchorListener({name: 'confirmphone', protocol: 'tg', noPathnameParams: true, callback: onConfirmPhoneLink});
 
     setLinkHandler('onBankCardClick', (element: HTMLElement, e: MouseEvent) => {
       cancelEvent(e);
@@ -181,9 +214,14 @@ export class InternalLinkProcessor {
       callback: ({element, uriParams}) => {
         const {command, bot} = uriParams;
         const chat = appImManager.chat;
+        // * a welcome message is what a newcomer gets, no one is there to answer a command yet
+        if(chat.type === ChatType.Welcome) return;
+        // * the next chat is on its way, and the link is of the one being left
+        if(chat.input?.isSendHeldByOpening()) return;
         let sendingParams = chat.input?.getEphemeralSendingSnapshot() || {
           peerId: chat.peerId,
-          threadId: chat.threadId
+          threadId: chat.threadId,
+          sendAsPeerId: chat.input?.sendAsPeerId
         };
         const bubble = findUpClassName(element, 'bubble');
         if(
@@ -201,10 +239,27 @@ export class InternalLinkProcessor {
           }
         }
 
-        return this.managers.appMessagesManager.sendText({
+        const text = '/' + command + (bot ? '@' + bot : '');
+        // * by the chat's own managers: the time may be chosen once the tab is in another account
+        const send = () => chat.managers.appMessagesManager.sendText({
           ...sendingParams,
-          text: '/' + command + (bot ? '@' + bot : ''),
+          ...(chat.type === ChatType.Scheduled && {
+            scheduleDate: chat.input.scheduleDate,
+            scheduleRepeatPeriod: chat.input.scheduleRepeatPeriod
+          }),
+          text,
           noMarkdown: true
+        });
+
+        if(chat.type !== ChatType.Scheduled) return send();
+        if(chat.input.getEphemeralCommandResolution(text).state !== 'none') {
+          toastNew({langPackKey: 'Ephemeral.CantSchedule'});
+          return;
+        }
+
+        chat.input.getReadyToSend(() => {
+          void send();
+          chat.input.resetSendingFlags();
         });
       }
     });
@@ -239,7 +294,8 @@ export class InternalLinkProcessor {
     addAnchorListener<{}>({
       name: 'setMediaTimestamp',
       callback: ({element}) => {
-        const timestamp = +element.dataset.timestamp;
+        if(!element) return;
+        const timestamp = +(element.dataset.timestamp ?? NaN);
         const bubble = findUpClassName(element, 'bubble');
         if(bubble) {
           appImManager.chat.bubbles.playMediaWithTimestamp(element, timestamp);
@@ -335,7 +391,7 @@ export class InternalLinkProcessor {
         callback: ({uriParams, element}) => {
           const link = this.makeLink(INTERNAL_LINK_TYPE.VOICE_CHAT, uriParams);
           // * straight to the handler: only here is it known whether the press was on the chat's own "join"
-          return this.processVoiceChatLink(link, {fromServiceMessage: isJoinVoiceChatAnchor(element)});
+          return this.processVoiceChatLink(link, {fromServiceMessage: !!element && isJoinVoiceChatAnchor(element)});
         }
       });
 
@@ -366,23 +422,27 @@ export class InternalLinkProcessor {
     }
 
     type K1 = {thread?: string, comment?: string, t?: string, option?: string, single?: string};
-    type K2 = {thread?: string, comment?: string, start?: string, startgroup?: string, startchannel?: string, admin?: string, t?: string, text?: string, option?: string, single?: string, game?: string, free?: string};
+    type K2 = {thread?: string, comment?: string, start?: string, startgroup?: string, startchannel?: string, admin?: string, t?: string, text?: string, option?: string, single?: string, game?: string, free?: string, ref?: string};
     type K3 = {startattach?: string, attach?: string, choose?: TelegramChoosePeerType};
-    type K4 = {startapp?: string, mode?: 'compact' | 'fullscreen'};
+    type K4 = {startapp?: string, mode?: 'compact' | 'fullscreen', ref?: string};
     type K5 = {story?: string};
     type K6 = {boost?: string};
     type K7 = {voicechat?: string, videochat?: string, livestream?: string};
     type K8 = {text?: string, free?: string};
 
     addAnchorListener<{
-      pathnameParams: ['c', string, string] | [string, string?],
+      pathnameParams: string[],
       uriParams: K1 | K2 | K3 | K4 | K5 | K6 | K7 | K8
     }>({
       name: 'im',
       callback: async({pathnameParams, uriParams, element, masked}) => {
+        if(isOAuthAnchor(element)) {
+          return;
+        }
+
         // t.me/s/<username> is the web page of a chat, and names it as t.me/<username> does (Android reads it so)
         if(pathnameParams?.[0] === 's' && pathnameParams.length > 1) {
-          pathnameParams = pathnameParams.slice(1) as typeof pathnameParams;
+          pathnameParams = pathnameParams.slice(1);
         }
 
         let link: InternalLink;
@@ -432,7 +492,7 @@ export class InternalLinkProcessor {
             thread,
             comment: uriParams.comment,
             option: 'option' in uriParams ? uriParams.option : undefined,
-            stack: appImManager.getStackFromElement(element),
+            stack: element ? appImManager.getStackFromElement(element) : undefined,
             t: uriParams.t,
             single: uriParams.single
           };
@@ -444,7 +504,8 @@ export class InternalLinkProcessor {
             appname: pathnameParams[1],
             startapp: uriParams.startapp,
             masked,
-            mode: uriParams.mode
+            mode: uriParams.mode,
+            referer: getLinkReferer(uriParams)
           };
         } else {
           assumeType<K2>(uriParams);
@@ -460,12 +521,13 @@ export class InternalLinkProcessor {
             startchannel: 'startchannel' in uriParams ? uriParams.startchannel : undefined,
             admin: 'admin' in uriParams ? uriParams.admin : undefined,
             option: 'option' in uriParams ? uriParams.option : undefined,
-            stack: appImManager.getStackFromElement(element),
+            stack: element ? appImManager.getStackFromElement(element) : undefined,
             t: uriParams.t,
             text: uriParams.text,
             single: uriParams.single,
             game: uriParams.game,
-            free: uriParams.free
+            free: uriParams.free,
+            referer: getLinkReferer(uriParams)
           };
         }
 
@@ -510,14 +572,19 @@ export class InternalLinkProcessor {
         compact?: string,
         story?: string,
         single?: string,
-        free?: string
+        free?: string,
+        ref?: string
       }
     }>({
       name: 'resolve',
       protocol: 'tg',
       callback: ({uriParams, element, masked}) => {
+        if(isOAuthAnchor(element)) {
+          return;
+        }
+
         let link: InternalLink;
-        if(isWalletReleased() && uriParams.domain?.toLowerCase() === 'sendgrams' && uriParams.startapp?.startsWith('tonconnect-')) {
+        if(element && isWalletReleased() && uriParams.domain?.toLowerCase() === 'sendgrams' && uriParams.startapp?.startsWith('tonconnect-')) {
           return this.processInternalLink(this.makeLink(INTERNAL_LINK_TYPE.TON_CONNECT, {url: element.href}));
         }
 
@@ -533,12 +600,14 @@ export class InternalLinkProcessor {
         } else if((uriParams.appname || uriParams.startapp) !== undefined) {
           link = this.makeLink(INTERNAL_LINK_TYPE.WEB_APP, {
             ...uriParams as Required<typeof uriParams>,
-            masked
+            masked,
+            referer: getLinkReferer(uriParams)
           });
         } else {
           link = this.makeLink(INTERNAL_LINK_TYPE.MESSAGE, {
             ...uriParams,
-            stack: appImManager.getStackFromElement(element)
+            stack: element ? appImManager.getStackFromElement(element) : undefined,
+            referer: getLinkReferer(uriParams)
           });
         }
 
@@ -672,7 +741,7 @@ export class InternalLinkProcessor {
         const link: InternalLink = {
           _: INTERNAL_LINK_TYPE.GIFT_CODE,
           slug: pathnameParams[1],
-          stack: appImManager.getStackFromElement(element)
+          stack: element ? appImManager.getStackFromElement(element) : undefined
         };
 
         return this.processInternalLink(link);
@@ -688,7 +757,7 @@ export class InternalLinkProcessor {
       protocol: 'tg',
       callback: ({uriParams, element}) => {
         const link = this.makeLink(INTERNAL_LINK_TYPE.GIFT_CODE, uriParams);
-        link.stack = appImManager.getStackFromElement(element);
+        link.stack = element ? appImManager.getStackFromElement(element) : undefined;
         return this.processInternalLink(link);
       }
     });
@@ -723,11 +792,11 @@ export class InternalLinkProcessor {
       type SendGramsParams = {to?: string, amount?: string, text?: string, comment?: string, encrypted?: string, startapp?: string, id?: string, v?: string, r?: string};
       const onSendGrams = ({uriParams, element}: {uriParams: SendGramsParams, element?: HTMLAnchorElement}) => {
         if(uriParams.startapp?.startsWith('tonconnect-') || uriParams.id !== undefined || uriParams.v !== undefined || uriParams.r !== undefined) {
-          return this.processInternalLink(this.makeLink(INTERNAL_LINK_TYPE.TON_CONNECT, {url: element.href}));
+          return element && this.processInternalLink(this.makeLink(INTERNAL_LINK_TYPE.TON_CONNECT, {url: element.href}));
         }
 
         // * a link that names two recipients or two amounts means neither (iOS)
-        try {
+        if(element) try {
           const search = new URL(element.href).searchParams;
           if(search.getAll('to').length > 1 || search.getAll('amount').length > 1) {
             return;
@@ -761,7 +830,7 @@ export class InternalLinkProcessor {
       });
 
       const onTonConnect = ({element}: {element?: HTMLAnchorElement}) => {
-        return this.processInternalLink(this.makeLink(INTERNAL_LINK_TYPE.TON_CONNECT, {url: element.href}));
+        return element && this.processInternalLink(this.makeLink(INTERNAL_LINK_TYPE.TON_CONNECT, {url: element.href}));
       };
 
       addAnchorListener<{}>({
@@ -784,7 +853,8 @@ export class InternalLinkProcessor {
         name: 'openTonAddress',
         noPathnameParams: true,
         callback: ({uriParams, element, event}) => {
-          const address = uriParams.to || element.textContent;
+          if(!element) return;
+          const address = uriParams.to || element.textContent || '';
           import('@components/wallet/addressMenu').then(({default: openTonAddressMenu}) => {
             return openTonAddressMenu({address, element, event});
           });
@@ -797,6 +867,7 @@ export class InternalLinkProcessor {
         noPathnameParams: true,
         noUriParams: true,
         callback: ({element}) => {
+          if(!element) return;
           const link = this.makeLink(INTERNAL_LINK_TYPE.WALLET_SEND, {tonLink: element.href});
           return this.processInternalLink(link);
         }
@@ -883,7 +954,7 @@ export class InternalLinkProcessor {
       protocol: 'tg',
       noCancelEvent: true,
       callback: ({element, event}) => {
-        if((event as MouseEvent).ctrlKey || (event as MouseEvent).metaKey) {
+        if(!element || (event as MouseEvent)?.ctrlKey || (event as MouseEvent)?.metaKey) {
           return;
         }
 
@@ -942,7 +1013,8 @@ export class InternalLinkProcessor {
               await tab.shown;
 
               if(path === 'profile-photo' || path === 'edit/set-photo') {
-                shake(tab.container.querySelector('.avatar-edit'));
+                const avatarEdit = tab.container.querySelector<HTMLElement>('.avatar-edit');
+                if(avatarEdit) shake(avatarEdit);
                 return;
               }
 
@@ -1040,7 +1112,7 @@ export class InternalLinkProcessor {
           default:
             // every section the settings search indexes is addressable (@lib/settingsSearch/link); imported lazily to keep the index out of the startup bundle
             return import('@lib/settingsSearch/navigate').then(async({openSettingsDeepLink}) => {
-              if(!await openSettingsDeepLink(path, uriParams.highlight, appSidebarLeft)) {
+              if(!await openSettingsDeepLink(path, uriParams.highlight || '', appSidebarLeft)) {
                 showUnsupportedLinkToast();
               }
             }).catch((err) => console.error('settings link failed', path, err));
@@ -1105,6 +1177,32 @@ export class InternalLinkProcessor {
       }
     });
 
+    addAnchorListener<{pathnameParams: ['botinvite', string]}>({
+      name: 'botinvite',
+      callback: ({pathnameParams}) => {
+        if(!pathnameParams[1]) {
+          return;
+        }
+
+        return this.processInternalLink({
+          _: INTERNAL_LINK_TYPE.BOT_INVITE,
+          username: pathnameParams[1]
+        });
+      }
+    });
+
+    addAnchorListener<{uriParams: {username: string}}>({
+      name: 'botinvite',
+      protocol: 'tg',
+      callback: ({uriParams}) => {
+        if(!uriParams.username) {
+          return;
+        }
+
+        return this.processInternalLink(this.makeLink(INTERNAL_LINK_TYPE.BOT_INVITE, uriParams));
+      }
+    });
+
     addAnchorListener<{pathnameParams: ['contact', string], uriParams: {free?: string}}>({
       name: 'contact',
       callback: ({pathnameParams, uriParams}) => {
@@ -1157,7 +1255,7 @@ export class InternalLinkProcessor {
       const {openEmojiStatusPicker} = await import('@components/sidebarLeft/emojiStatusPicker');
       openEmojiStatusPicker({
         managers,
-        anchorElement: statusBtn.closest('.sidebar-header')
+        anchorElement: statusBtn.closest<HTMLElement>('.sidebar-header') || statusBtn
       });
     });
   }
@@ -1172,7 +1270,11 @@ export class InternalLinkProcessor {
     appSidebarLeft.initSearch().open();
   }
 
-  private async highlightMenuItem(toggle: HTMLElement, key: LangPackKey) {
+  private async highlightMenuItem(toggle: HTMLElement | null, key: LangPackKey) {
+    if(!toggle) {
+      return;
+    }
+
     const {highlightMenuControl} = await import('@lib/settingsSearch/highlight');
     highlightMenuControl(toggle, key);
   }
@@ -1193,7 +1295,7 @@ export class InternalLinkProcessor {
     }
 
     const session = getManagersSession(managers);
-    let error: ApiError;
+    let error: ApiError | undefined;
     try {
       await managers.appUsersManager.importNoPaidMessagesToken(user.id, token);
     } catch(err) {
@@ -1215,8 +1317,44 @@ export class InternalLinkProcessor {
     });
   }
 
+  /** The link of a request to delete the account: the code it sends cancels that request */
+  private async confirmPhone({phone, hash}: {phone?: string, hash?: string}) {
+    if(!phone || !hash) {
+      toastNew({langPackKey: 'ConfirmPhone.LinkInvalid'});
+      return;
+    }
+
+    if(this.sendingConfirmPhoneCode) {
+      return;
+    }
+
+    const managers = bindManagersToSession(this.managers);
+    let sentCode: AuthSentCode;
+    this.sendingConfirmPhoneCode = true;
+    try {
+      sentCode = await managers.appAccountManager.sendConfirmPhoneCode(hash);
+    } catch(err) {
+      if((err as ApiError)?.type?.startsWith('FLOOD_WAIT_')) {
+        toastNew({langPackKey: 'PasscodeLock.TooManyAttempts'});
+      } else if(!toastLinkRefused(err as ApiError, 'ConfirmPhone.LinkInvalid', managers)) {
+        toastError(err as ApiError, 'send confirm phone code failed', managers);
+      }
+
+      return;
+    } finally {
+      this.sendingConfirmPhoneCode = false;
+    }
+
+    showConfirmPhonePopup({managers, phone, phoneCodeHash: (sentCode as AuthSentCode.authSentCode).phone_code_hash});
+  }
+
   /** `t.me/<username>?free=<code>`: the code removes the message fee of the user it names; the rest of the link is not looked at. A name that is not a user's is "no account", as on Android */
   private async useNoPaidMessagesToken(link: InternalLink.InternalLinkMessage) {
+    const token = link.free;
+    if(!token) {
+      return;
+    }
+
     const managers = bindManagersToSession(this.managers);
     const peer = await this.resolveLinkUsername(link.domain, managers);
     if(!peer) {
@@ -1228,11 +1366,43 @@ export class InternalLinkProcessor {
       return;
     }
 
-    await this.importNoPaidMessagesToken(managers, peer, link.free);
+    await this.importNoPaidMessagesToken(managers, peer, token);
+  }
+
+  /** Tells the server whose affiliate link is followed, before the bot is opened: false when the link leads nowhere any more. A failure that is not the code's leaves the opening to say what is wrong */
+  private async useReferer(username: string, referer: string, managers: AppManagers) {
+    let error: ApiError | undefined;
+    try {
+      await managers.appUsersManager.resolveUsername(username, referer);
+    } catch(err) {
+      missUnlessSessionEnded(err as ApiError);
+      error = err as ApiError;
+    }
+
+    if(isSessionLeaving(getManagersSession(managers))) {
+      return false;
+    }
+
+    if(error?.type === 'STARREF_EXPIRED') {
+      toastNew({langPackKey: 'ContactLinkInvalid'});
+      return false;
+    }
+
+    // * the bot known by the name here has given it up
+    if(error?.type === 'USERNAME_NOT_OCCUPIED' || error?.type === 'USERNAME_INVALID') {
+      this.showUsernameResolveError(error);
+      return false;
+    }
+
+    return true;
   }
 
   public processMessageLink = async(link: InternalLink.InternalLinkMessage) => {
     const managers = bindManagersToSession(this.managers);
+    if(link.referer && !await this.useReferer(link.domain, link.referer, managers)) {
+      return;
+    }
+
     if(link.free) {
       return this.useNoPaidMessagesToken(link);
     }
@@ -1283,10 +1453,15 @@ export class InternalLinkProcessor {
 
   /** `t.me/<bot>?game=<short_name>`: the game goes to a chat the user picks (a forum's topic, never Saved Messages) once they confirm, and that chat opens (tdesktop's `ShowShareGameBox`). A name that is not a bot's opens as it would without the game */
   private async shareGame(link: InternalLink.InternalLinkMessage): Promise<unknown> {
+    const shortName = link.game;
+    if(!shortName) {
+      return;
+    }
+
     const managers = bindManagersToSession(this.managers);
     const bot = await managers.appUsersManager.resolveUserByUsername(link.domain).catch(missUnlessSessionEnded);
     if(!bot || !bot.pFlags.bot) {
-      return this.processMessageLink({...link, game: undefined});
+      return this.processMessageLink({...link, game: undefined, referer: undefined});
     }
 
     let chosen: Awaited<ReturnType<typeof showSharingPicker2Popup>>;
@@ -1317,7 +1492,7 @@ export class InternalLinkProcessor {
       threadId,
       monoforumThreadId,
       botId: bot.id,
-      shortName: link.game
+      shortName
     }).catch((err: ApiError) => {
       // no message stands for the game until the server sends it, so the chat cannot show that it failed: said here, as tdesktop does; a slow mode wait has its own popup (appImManager)
       if(err?.type === 'MIDDLEWARE' || err?.type?.startsWith('SLOWMODE_WAIT')) {
@@ -1379,6 +1554,10 @@ export class InternalLinkProcessor {
   public processJoinChatLink = (link: InternalLink.InternalLinkJoinChat) => {
     const managers = bindManagersToSession(this.managers);
     return managers.appChatInvitesManager.checkChatInvite(link.invite).then(async(chatInvite) => {
+      if(!chatInvite) {
+        return;
+      }
+
       if(chatInvite._ === 'chatInviteAlready' ||
         chatInvite._ === 'chatInvitePeek'/*  && chatInvite.expires > tsNow(true) */) {
         // `open` (not `setInnerPeer`) so a forum routes through `op` and opens the topics tab in the left sidebar (as for openChatFromInvite)
@@ -1480,12 +1659,29 @@ export class InternalLinkProcessor {
     const bubble = findUpClassName(element, 'bubble') ||
       (target && findUpClassName(target, 'bubble'));
     const chat = appImManager.chat;
-    if(!bubble || !chat || bubble.dataset.peerId !== '' + chat.peerId) {
+    if(!bubble || !bubble.dataset.mid || !chat || bubble.dataset.peerId !== '' + chat.peerId) {
       return;
     }
 
     return chat.getMessage(makeFullMid(chat.peerId, +bubble.dataset.mid))?.fromId;
   }
+
+  // the bot's owner picks whom to invite; to anyone else the link is the bot (tdesktop)
+  public processBotInviteLink = async(link: InternalLink.InternalLinkBotInvite) => {
+    const managers = bindManagersToSession(this.managers);
+    const peer = await this.resolveLinkUsername(link.username, managers);
+    if(!peer) {
+      return;
+    }
+
+    if(canInviteToBot(peer as User.user)) {
+      const {default: showInviteToBotPopup} = await import('@components/popups/inviteToBot');
+      showInviteToBotPopup((peer as User.user).id, managers);
+      return;
+    }
+
+    return appImManager.setInnerPeer({peerId: peer.id.toPeerId(peer._ !== 'user')});
+  };
 
   public processAddAiStyleLink = async(link: InternalLink.InternalLinkAddAiStyle) => {
     if(this.processingAddAiStyleSlugs.has(link.slug)) return;
@@ -1568,24 +1764,20 @@ export class InternalLinkProcessor {
 
   public processAttachMenuBotLink = async(link: InternalLink.InternalLinkAttachMenuBot) => {
     const botUsername = link.attach || link.domain || (link.nestedLink as InternalLink.InternalLinkMessage).domain;
-    const user = await this.managers.appUsersManager.resolveUserByUsername(botUsername).catch(() => undefined as User.user);
+    const user = await this.managers.appUsersManager.resolveUserByUsername(botUsername).catch((): undefined => undefined);
 
     let processInternalLinkResult: any;
-    if(link.attach !== undefined) {
+    if(link.attach !== undefined && link.nestedLink) {
       processInternalLinkResult = this.processInternalLink(link.nestedLink);
     }
 
-    let errorLangPackKey: LangPackKey;
     if(!user) {
-      errorLangPackKey = 'Alert.UserDoesntExists';
-    } else if(!user.pFlags.bot_attach_menu) {
-      errorLangPackKey = 'BotCantAddToAttachMenu';
-    }/*  else if(user.pFlags.attach_menu_enabled) {
-      errorLangPackKey = 'BotAlreadyAddedToAttachMenu';
-    } */
+      toastNew({langPackKey: 'Alert.UserDoesntExists'});
+      return;
+    }
 
-    if(errorLangPackKey) {
-      toastNew({langPackKey: errorLangPackKey});
+    if(!user.pFlags.bot_attach_menu) {
+      toastNew({langPackKey: 'BotCantAddToAttachMenu'});
       return;
     }
 
@@ -1605,7 +1797,7 @@ export class InternalLinkProcessor {
 
       const filteredTypes = choose.filter((type) => {
         const peerTypePredicate = verifyMap[type];
-        return attachMenuBot.peer_types.some((peerType) => peerType._ === peerTypePredicate);
+        return !!attachMenuBot.peer_types?.some((peerType) => peerType._ === peerTypePredicate);
       });
 
       const chosenPeerId = await showPickUser3Popup(filteredTypes);
@@ -1617,7 +1809,11 @@ export class InternalLinkProcessor {
 
   public processWebAppLink = async(link: InternalLink.InternalLinkWebApp) => {
     const managers = bindManagersToSession(this.managers);
-    const user = await managers.appUsersManager.resolveUserByUsername(link.domain).catch(() => undefined as User.user);
+    if(link.referer && !await this.useReferer(link.domain, link.referer, managers)) {
+      return;
+    }
+
+    const user = await managers.appUsersManager.resolveUserByUsername(link.domain).catch((): undefined => undefined);
     if(!user) {
       toastNew({langPackKey: 'Alert.UserDoesntExists'});
       return;
@@ -1673,7 +1869,7 @@ export class InternalLinkProcessor {
 
     const attachMenuBot = user.pFlags.bot_attach_menu && await appImManager.toggleBotInAttachMenu(botId, true);
 
-    let haveWriteAccess: boolean;
+    let haveWriteAccess: boolean | undefined;
     if(attachMenuBot) {
 
     } else if(link.masked || messagesBotApp.pFlags.inactive) {
@@ -1718,7 +1914,8 @@ export class InternalLinkProcessor {
     const target = getEventTargetElement(window.event);
     const bubble = target && findUpClassName(target, 'bubble');
     if(bubble && bubble.classList.contains('story')) {
-      simulateClickEvent(bubble.querySelector('.media-container').querySelector('img, video'));
+      const media = bubble.querySelector('.media-container')?.querySelector<HTMLElement>('img, video');
+      if(media) simulateClickEvent(media);
       return;
     }
 
@@ -1764,6 +1961,10 @@ export class InternalLinkProcessor {
   public processBoostLink = async(link: InternalLink.InternalLinkBoost) => {
     let peerId = link.channel ? link.channel.toPeerId(true) : undefined;
     if(peerId === undefined) {
+      if(!link.domain) {
+        return;
+      }
+
       const chat = await this.resolveLinkUsername(link.domain) as Chat;
       if(!chat) {
         return;
@@ -1866,7 +2067,7 @@ export class InternalLinkProcessor {
     // the shared text becomes a draft of the chosen chat, any chat (tdesktop's `MainWidget::shareUrl`); `setInnerPeer({text})` is the `?text=` deep-link path, which only prefills private chats
     const text = [link.url, link.text].filter(Boolean).join('\n');
     if(text) {
-      await managers.appDraftsManager.setDraft(peerId, threadId || monoforumThreadId, text);
+      await managers.appDraftsManager.setDraft(peerId, (threadId || monoforumThreadId)!, preventInlineBotQuery({text}).text);
     }
 
     appImManager.setInnerPeer({peerId, threadId, monoforumThreadId});
@@ -1895,6 +2096,7 @@ export class InternalLinkProcessor {
     }
     appSidebarRight.toggleSidebar(true, true);
     const sharedMediaTab = appSidebarRight.sharedMediaTab;
+    if(!sharedMediaTab) return;
     await sharedMediaTab.setSearchTab('gifts');
     if(appSidebarRight.sharedMediaTab !== sharedMediaTab) return;
     sharedMediaTab.searchSuper.stargiftsActions?.setFilters({chosenCollection: Number(link.id)});
@@ -1925,9 +2127,10 @@ export class InternalLinkProcessor {
       }
       appSidebarRight.toggleSidebar(true, true);
       const sharedMediaTab = appSidebarRight.sharedMediaTab;
+      if(!sharedMediaTab) return;
       await sharedMediaTab.setSearchTab('stories');
       if(appSidebarRight.sharedMediaTab !== sharedMediaTab) return;
-      sharedMediaTab.searchSuper.storiesSetAlbum(albumId);
+      sharedMediaTab.searchSuper.storiesSetAlbum?.(albumId);
     }
   };
 
@@ -2002,7 +2205,8 @@ export class InternalLinkProcessor {
       [INTERNAL_LINK_TYPE.ADD_AI_STYLE]: this.processAddAiStyleLink,
       [INTERNAL_LINK_TYPE.CONTACT_TOKEN]: this.processContactTokenLink,
       [INTERNAL_LINK_TYPE.WALLET_SEND]: this.processWalletSendLink,
-      [INTERNAL_LINK_TYPE.TON_CONNECT]: this.processTonConnectLink
+      [INTERNAL_LINK_TYPE.TON_CONNECT]: this.processTonConnectLink,
+      [INTERNAL_LINK_TYPE.BOT_INVITE]: this.processBotInviteLink
     };
 
     const processor = map[link._];

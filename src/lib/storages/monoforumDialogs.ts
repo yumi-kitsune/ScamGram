@@ -6,7 +6,6 @@ import {MyMessage, getSuggestedPostScheduleDate} from '@appManagers/appMessagesM
 import {CHANNEL_CUTOFF_RETRY_LIMIT} from '@appManagers/constants';
 import {AppManager} from '@appManagers/manager';
 import getServerMessageId from '@appManagers/utils/messageId/getServerMessageId';
-import isMentionUnread from '@appManagers/utils/messages/isMentionUnread';
 import getPeerId from '@appManagers/utils/peers/getPeerId';
 import MTProtoMessagePort from '@lib/mainWorker/mainMessagePort';
 
@@ -147,7 +146,7 @@ class MonoforumDialogsStorage extends AppManager {
       await this.fetchAndSaveDialogs({parentPeerId, limit, offsetDialog: toFetchOffsetDialog});
     }
 
-    let promise: Promise<any>;
+    let promise: Promise<any> | undefined;
 
     promise = this.appDraftsManager.addMissedDialogsOrVoid();
     if(promise) await promise;
@@ -179,12 +178,17 @@ class MonoforumDialogsStorage extends AppManager {
     return this.collectionsByPeerId[parentPeerId]?.map;
   }
 
+  public getDialogByParentIfExists(parentPeerId: PeerId, peerId: PeerId) {
+    return this.getDialogsByParentIfExists(parentPeerId)?.get(peerId);
+  }
+
   public enqueDraftDialog(parentPeerId: PeerId, peerId: PeerId) {
     (this.queuedDraftDialogs[parentPeerId] ??= []).push(peerId);
   }
 
   public checkPreloadedDraft(parentPeerId: PeerId, draft: DraftMessage.draftMessage) {
     if(draft?.reply_to?._ !== 'inputReplyToMessage' && draft?.reply_to?._ !== 'inputReplyToMonoForum') return;
+    if(!draft.reply_to.monoforum_peer_id) return;
     const peerId = getPeerId(draft.reply_to.monoforum_peer_id);
     if(!peerId) return;
 
@@ -209,12 +213,12 @@ class MonoforumDialogsStorage extends AppManager {
     {parentPeerId, limit, offsetDialog}: MonoforumDialogsStorage.FetchDialogsArgs,
     overwrite = false,
     cutoffAttempt = 0
-  ): Promise<{count: number, dialogs: MonoforumDialog[]}> {
+  ): Promise<{count: number, dialogs: MonoforumDialog[]} | undefined> {
     const parentPeer = this.appPeersManager.getInputPeerById(parentPeerId);
 
     const offsetPeer = this.appPeersManager.getInputPeerById(offsetDialog?.peerId);
-    const offsetDate = offsetDialog ? this.appMessagesManager.getMessageByPeer(parentPeerId, offsetDialog.top_message)?.date : 0;
-    const offsetId = getServerMessageId(offsetDialog?.top_message);
+    const offsetDate = (offsetDialog ? this.appMessagesManager.getMessageByPeer(parentPeerId, offsetDialog.top_message)?.date : 0) ?? 0;
+    const offsetId = offsetDialog ? (getServerMessageId(offsetDialog.top_message) ?? 0) : 0;
 
     const p: MessagesGetSavedDialogs = {
       hash: '0',
@@ -240,6 +244,7 @@ class MonoforumDialogsStorage extends AppManager {
         if(DEBUG) MTProtoMessagePort.getInstance<false>().invoke('log', {m: '[my-debug] fetching dialogs', parentPeerId, p, result});
 
         const processedResult = this.processGetDialogsResult({parentPeerId, result});
+        if(!processedResult) return;
         const {dialogs} = processedResult;
         const newStableIds = new Set(dialogs.map(dialog => dialog.peerId));
         const collection = this.getDialogCollection(parentPeerId);
@@ -280,11 +285,13 @@ class MonoforumDialogsStorage extends AppManager {
 
         if(DEBUG) MTProtoMessagePort.getInstance<false>().invoke('log', {m: '[my-debug] by id', parentPeerId, ids, result});
 
-        const {dialogs} = this.processGetDialogsResult({parentPeerId, result});
+        const processedResult = this.processGetDialogsResult({parentPeerId, result});
+        if(!processedResult) return;
+        const {dialogs} = processedResult;
         const lastStableDialogIndex = lastItem(collection.stable)?.stableIndex || Infinity;
         const fetchedDialogsSet = new Set(dialogs.map(dialog => dialog.peerId));
         collection.stable = collection.stable.filter(dialog => !fetchedDialogsSet.has(dialog.peerId));
-        collection.stable.push(...dialogs.filter(dialog => dialog.stableIndex >= lastStableDialogIndex));
+        collection.stable.push(...dialogs.filter(dialog => dialog.stableIndex !== undefined && dialog.stableIndex >= lastStableDialogIndex));
         collection.stable.sort(this.sortStableDialogsComparator);
         this.rootScope.dispatchEvent('monoforum_dialogs_update', {dialogs});
 
@@ -325,14 +332,18 @@ class MonoforumDialogsStorage extends AppManager {
 
     collection.items.push(...dialogs);
     collection.items.sort(this.sortDialogsComparator);
-    dialogs.forEach(dialog => collection.map.set(dialog.peerId, dialog));
+    dialogs.forEach(dialog => collection.map.set(dialog.peerId!, dialog));
 
     collection.count = Math.max(count || 0, collection.count, collection.items.length);
   }
 
-  private sortDialogsComparator = (a: MonoforumDialog, b: MonoforumDialog) => (this.getDialogIndex(b) - this.getDialogIndex(a)) || 0;
+  private sortDialogsComparator = (a: MonoforumDialog, b: MonoforumDialog) => ((this.getDialogIndex(b) ?? 0) - (this.getDialogIndex(a) ?? 0)) || 0;
 
-  private sortStableDialogsComparator = (a: MonoforumDialog, b: MonoforumDialog) => (this.getStableDialogIndex(b) - this.getStableDialogIndex(a)) || 0;
+  // Keep missing stableIndex entries in place (tie 0) instead of sorting them to the tail, where `lastItem(collection.stable)` would reuse them as the pagination cursor.
+  private sortStableDialogsComparator = (a: MonoforumDialog, b: MonoforumDialog) => {
+    const aIndex = this.getStableDialogIndex(a), bIndex = this.getStableDialogIndex(b);
+    return aIndex === undefined || bIndex === undefined ? 0 : bIndex - aIndex;
+  };
 
   private setAdditionalProps(parentPeerId: PeerId, dialog: MonoforumDialog) {
     dialog.peerId = getPeerId(dialog.peer);
@@ -342,9 +353,10 @@ class MonoforumDialogsStorage extends AppManager {
   }
 
   public updateDialogIndex(dialog: MonoforumDialog, resort = true) {
-    const message = this.appMessagesManager.getMessageByPeer(dialog.parentPeerId, dialog.top_message);
+    const {parentPeerId} = dialog;
+    const message = parentPeerId !== undefined ? this.appMessagesManager.getMessageByPeer(parentPeerId, dialog.top_message) : undefined;
 
-    let sortDate: number;
+    let sortDate: number | undefined;
     if(dialog.draft?._ !== 'draftMessageEmpty' && dialog.draft?.date) {
       sortDate = dialog.draft.date;
     } else {
@@ -352,13 +364,12 @@ class MonoforumDialogsStorage extends AppManager {
     }
 
     // a second does not tell threads apart: two of one second on one index made a page ending on one skip the other (`getPositionForOffsetIndex`). The top message's id breaks the tie, as the server orders them; its low 21 bits fit a double beside the date, so the order turns only when top messages stand across a multiple of 2^21 (as `generateDialogIndex`'s 16-bit counter)
-    dialog.index_0 = sortDate && sortDate * INDEX_TIE_RANGE + getServerMessageId(dialog.top_message) % INDEX_TIE_RANGE;
+    dialog.index_0 = sortDate && sortDate * INDEX_TIE_RANGE + (getServerMessageId(dialog.top_message) ?? 0) % INDEX_TIE_RANGE;
     dialog.stableIndex = message?.date;
 
-    if(!resort) return;
+    if(!resort || parentPeerId === undefined) return;
 
     // * a resort queued for each channel: one flag for them all left a second channel changed in the same tick unsorted
-    const {parentPeerId} = dialog;
     if(this.resortQueued.has(parentPeerId)) return;
 
     this.resortQueued.add(parentPeerId);
@@ -392,13 +403,18 @@ class MonoforumDialogsStorage extends AppManager {
     };
   }
 
-  private getPositionForOffsetIndex(dialogs: MonoforumDialog[], offsetIndex: number) {
+  private getPositionForOffsetIndex(dialogs: MonoforumDialog[], offsetIndex?: number) {
+    if(offsetIndex === undefined) {
+      return 0;
+    }
+
     let position = 0;
 
-    while(
-      position < dialogs.length &&
-      this.getDialogIndex(dialogs[position]) >= offsetIndex
-    ) position++;
+    while(position < dialogs.length) {
+      const dialogIndex = this.getDialogIndex(dialogs[position]);
+      if(dialogIndex === undefined || !(dialogIndex >= offsetIndex)) break;
+      position++;
+    }
 
     return position;
   }
@@ -408,8 +424,8 @@ class MonoforumDialogsStorage extends AppManager {
     const collection = this.getDialogCollection(parentPeerId);
     const wasCollectionComplete = collection.items.length === collection.count;
 
-    collection.items = collection.items.filter(dialog => !deletedSet.has(dialog.peerId));
-    collection.stable = collection.stable.filter(dialog => !deletedSet.has(dialog.peerId));
+    collection.items = collection.items.filter(dialog => dialog.peerId === undefined || !deletedSet.has(dialog.peerId));
+    collection.stable = collection.stable.filter(dialog => dialog.peerId === undefined || !deletedSet.has(dialog.peerId));
 
     ids.forEach(id => collection.map.delete(id));
 
@@ -420,9 +436,10 @@ class MonoforumDialogsStorage extends AppManager {
 
   public checkLastMessageForExistingDialog(message: MyMessage) {
     const parentPeerId = message.peerId;
-    const peerId = getPeerId(message.saved_peer_id);
+    if(!parentPeerId || !message.saved_peer_id) return;
 
-    if(!peerId || !parentPeerId) return;
+    const peerId = getPeerId(message.saved_peer_id);
+    if(!peerId) return;
 
     const collection = this.collectionsByPeerId[parentPeerId];
     if(!collection) return;
@@ -433,15 +450,17 @@ class MonoforumDialogsStorage extends AppManager {
       return;
     }
 
+    const {mid} = message;
+    if(mid === undefined) return;
+
     const inboxUnread = !message.pFlags.out && message.pFlags.unread;
-    if(inboxUnread && message.mid > dialog.top_message) {
+    if(inboxUnread && mid > dialog.top_message) {
       increment(dialog, 'unread_count');
-      if(isMentionUnread(message)) increment(dialog, 'unread_reactions_count');
     }
 
-    if(dialog.top_message > message.mid) return;
+    if(dialog.top_message > mid) return;
 
-    dialog.top_message = message.mid;
+    dialog.top_message = mid;
     this.updateDialogIndex(dialog);
 
     this.rootScope.dispatchEvent('monoforum_dialogs_update', {dialogs: [dialog]});
@@ -452,15 +471,26 @@ class MonoforumDialogsStorage extends AppManager {
   }
 
   public updateDialogIfExists(parentPeerId: PeerId, peerId: PeerId) {
-    const dialog = this.getDialogByParent(parentPeerId, peerId);
+    const dialog = this.getDialogByParentIfExists(parentPeerId, peerId);
     if(!dialog) return;
 
     this.updateDialogsByPeerId({parentPeerId, ids: [peerId]});
   }
 
+  /** Returns the threads that had some */
+  public clearUnreadReactions(parentPeerId: PeerId) {
+    const dialogs = [...this.getDialogsByParentIfExists(parentPeerId)?.values() ?? []].filter((dialog) => dialog.unread_reactions_count);
+    if(dialogs.length) {
+      dialogs.forEach((dialog) => dialog.unread_reactions_count = 0);
+      this.rootScope.dispatchEvent('monoforum_dialogs_update', {dialogs});
+    }
+
+    return dialogs.map((dialog) => dialog.peerId!);
+  }
+
   public async updateDialogUnreadMark({parentPeerId, peerId, unread}: MonoforumDialogsStorage.UpdateDialogUnreadMarkArgs) {
     // a list never opened stays without a collection: one made here would make every new message ask for its thread (checkLastMessageForExistingDialog)
-    const dialog = this.getDialogsByParentIfExists(parentPeerId)?.get(peerId);
+    const dialog = this.getDialogByParentIfExists(parentPeerId, peerId);
     if(!dialog) return;
 
     if(!unread) {
@@ -475,10 +505,10 @@ class MonoforumDialogsStorage extends AppManager {
   public async toggleSuggestedPostApproval({parentPeerId, messageId, reject, rejectComment, scheduleTimestamp}: MonoforumDialogsStorage.ToggleSuggestedPostApprovalArgs) {
     const updates = await this.apiManager.invokeApi('messages.toggleSuggestedPostApproval', {
       peer: this.appPeersManager.getInputPeerById(parentPeerId),
-      msg_id: getServerMessageId(messageId),
+      msg_id: getServerMessageId(messageId) ?? 0,
       reject,
       reject_comment: rejectComment,
-      schedule_date: getSuggestedPostScheduleDate(scheduleTimestamp, this.timeManager.getServerTime())
+      schedule_date: scheduleTimestamp !== undefined ? getSuggestedPostScheduleDate(scheduleTimestamp, this.timeManager.getServerTime()) : undefined
     });
 
     this.apiUpdatesManager.processUpdateMessage(updates);

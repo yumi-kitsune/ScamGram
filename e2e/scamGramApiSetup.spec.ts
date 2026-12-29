@@ -7,7 +7,8 @@ const portalURL = 'https://my.telegram.org/apps';
 const feedURL = 'https://countersign.chat/api/scammer_ids_v2.json';
 
 // The normal sign-in page may try to fetch a QR token. Keep all verification on this device.
-async function isolateNetwork(context: BrowserContext, baseURL: string) {
+async function isolateNetwork(context: BrowserContext, baseURL: string | undefined) {
+  if(!baseURL) throw new Error('The API setup fixture needs a local server URL');
   const app = new URL(baseURL);
   const external: string[] = [];
   await context.route('**/*', (route) => {

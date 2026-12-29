@@ -5,7 +5,7 @@ import type {AppManagers} from '@lib/managers';
 import {getScamTopicId, loadScamIndex, SCAM_TRACKING_USERNAME} from '@lib/scamGram/index';
 import {getScamGramMessageSender} from '@lib/scamGram/messageSender';
 
-export function getScamForwardSuggestion(messages: MyMessage[], myId: PeerId, managers: AppManagers, actions: ChatRights[]) {
+export function getScamForwardSuggestion(messages: (MyMessage | undefined)[], myId: PeerId, managers: AppManagers, actions: ChatRights[]) {
   const sender = getScamGramMessageSender(messages[0], myId);
   if(!sender || !messages.every((message) => getScamGramMessageSender(message, myId) === sender)) return;
 

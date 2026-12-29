@@ -99,7 +99,7 @@ describe('per-chat ScamGram member scan', () => {
 
   it('discards an in-flight result when the user leaves, without requesting the next page', async() => {
     let active = true;
-    let finish: (value: ReturnType<typeof page>) => void;
+    let finish!: (value: ReturnType<typeof page>) => void;
     getParticipants.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const pending = scan(() => active);
     await vi.waitFor(() => expect(getParticipants).toHaveBeenCalledTimes(1));

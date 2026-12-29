@@ -12,8 +12,7 @@ import styles from '@components/popups/starsRating.module.scss';
 import {createMemo, createSignal, Show, Switch} from 'solid-js';
 import wrapEmojiText from '@lib/richTextProcessor/wrapEmojiText';
 import rootScope from '@lib/rootScope';
-import formatDuration from '@helpers/formatDuration';
-import {wrapFormattedDuration} from '@components/wrappers/wrapDuration';
+import {wrapSingleUnitDuration} from '@components/wrappers/wrapDuration';
 import {Transition} from 'solid-transition-group';
 import {IconTsx} from '@components/iconTsx';
 import formatNumber from '@helpers/number/formatNumber';
@@ -41,12 +40,18 @@ export default function showStarsRatingPopup(props: {
     stars_my_pending_rating_date: futureRatingDate
   } = props.userFull;
 
+  if(!currentRating) {
+    return;
+  }
+
   const isPersonal = props.user.id === rootScope.myId;
   const pendingStars = Number(futureRating?.stars ?? 0) - Number(currentRating.stars);
 
   const [isFuture, setIsFuture] = createSignal(false);
-  const rating = () => isFuture() ? futureRating : currentRating;
+  const rating = () => (isFuture() && futureRating) || currentRating;
   const isNegativeLevel = () => rating().level < 0;
+  // * the date may have passed already: the profile it came with is a cached one
+  const timeToUpdate = () => wrapSingleUnitDuration(Math.max(0, (futureRatingDate ?? 0) - getServerTime()));
 
   createPopup(() => {
     const progress = createMemo(() => {
@@ -96,7 +101,7 @@ export default function showStarsRatingPopup(props: {
                 key={isPersonal ? 'StarsRating.NegativeDescriptionMy' : 'StarsRating.NegativeDescription'}
                 args={isPersonal ?
                   [Math.abs(Number(rating().stars)).toString()] :
-                  [wrapEmojiText(props.user.first_name)]
+                  [wrapEmojiText(props.user.first_name || '')]
                 }
               />
             </MediaHeader.Subtitle>
@@ -108,10 +113,10 @@ export default function showStarsRatingPopup(props: {
                 <Show when={!isFuture()}>
                   <div>
                     <I18nTsx
-                      key="StarsRating.PendingDescription"
+                      key="StarsRating.PendingPointsDescription"
                       args={[
-                        wrapFormattedDuration(formatDuration(futureRatingDate - getServerTime(), 1)),
-                        pendingStars.toString()
+                        pendingStars.toString(),
+                        timeToUpdate()
                       ]}
                     />
                     <A11yButton as="a" class={styles.previewButton} onClick={() => setIsFuture(true)}>
@@ -123,10 +128,10 @@ export default function showStarsRatingPopup(props: {
                 <Show when={isFuture()}>
                   <div>
                     <I18nTsx
-                      key="StarsRating.FutureDescription"
+                      key="StarsRating.FuturePointsDescription"
                       args={[
-                        wrapFormattedDuration(formatDuration(futureRatingDate - getServerTime(), 1)),
-                        pendingStars.toString()
+                        pendingStars.toString(),
+                        timeToUpdate()
                       ]}
                     />
                     <A11yButton as="a" class={styles.previewButton} onClick={() => setIsFuture(false)}>
@@ -146,7 +151,7 @@ export default function showStarsRatingPopup(props: {
             <MediaHeader.Subtitle>
               <I18nTsx
                 key={isPersonal ? 'StarsRating.SubtitleMy' : 'StarsRating.Subtitle'}
-                args={[wrapEmojiText(props.user.first_name)]}
+                args={[wrapEmojiText(props.user.first_name || '')]}
               />
             </MediaHeader.Subtitle>
           </MediaHeader>

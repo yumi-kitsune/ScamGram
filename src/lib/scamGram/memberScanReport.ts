@@ -8,7 +8,7 @@ export function formatMemberScanReport(chatTitle: string, members: readonly Scan
   for(const member of members) {
     const topicId = getScamTopicId(member.peerId);
     if(!topicId && !member.telegramScam) continue;
-    const name = reportName(member.displayName);
+    const name = reportName(member.displayName ?? '');
     const username = member.username && /^[a-zA-Z0-9_]+$/.test(member.username) ? '@' + member.username : '';
     const identity = [name, username, 'ID ' + member.peerId].filter(Boolean).join(' · ');
     const lines = [`${entries.length + 1}. ${identity}`];

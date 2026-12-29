@@ -31,25 +31,25 @@ export class LocalStorage<Storage extends Record<string, any>> {
     }
   }
 
-  public get<T extends keyof Storage>(key: T, useCache = true): Storage[T] {
+  public get<T extends keyof Storage>(key: T, useCache = true): Storage[T] | undefined {
     if(this.cache.hasOwnProperty(key) && useCache) {
       return this.cache[key];
     } else if(this.useStorage) {
-      let value: Storage[T];
+      let rawValue: string | null;
       try {
-        value = localStorage.getItem(this.prefix + (key as string)) as any;
+        rawValue = localStorage.getItem(this.prefix + (key as string));
       } catch(err) {
         this.useStorage = false;
         throw makeError('STORAGE_OFFLINE');
       }
 
-      if(value !== null) {
+      let value: Storage[T] | undefined;
+      if(rawValue !== null) {
         try {
-          value = JSON.parse(value);
+          value = JSON.parse(rawValue);
         } catch(err) {
+          value = rawValue as unknown as Storage[T];
         }
-      } else {
-        value = undefined;
       }
 
       return value;
@@ -123,6 +123,10 @@ export class LocalStorage<Storage extends Record<string, any>> {
     return true;
   }
 
+  public forgetCache() {
+    this.cache = {};
+  }
+
   public clear(preserveKeys: (keyof Storage)[] = []) {
     try {
       const obj: Partial<Storage> = {};
@@ -186,7 +190,7 @@ export default class LocalStorageController<Storage extends Record<string, any>>
   private encryptedStoragePromise: Promise<EncryptedStorageLayer<CommonDatabase>>;
 
   private encryptableKeys: Set<keyof Storage>;
-  private encryptionDeferred: CancellablePromise<void>;
+  private encryptionDeferred: CancellablePromise<void> | undefined;
   private encryptions = 0;
 
   constructor(encryptableKeys: (keyof Storage)[] = [], private getSecrets?: (value: Storage[keyof Storage]) => string[]) {
@@ -385,6 +389,11 @@ export default class LocalStorageController<Storage extends Record<string, any>>
 
   public toggleStorage(enabled: boolean, clearWrite: boolean) {
     return this.localStorageProxy<void>('toggleStorage', enabled, clearWrite);
+  }
+
+  /** What a tab has read or been told goes from its memory, as with the page: the keys of the time before the passcode too, which another tab has taken from the disk */
+  public forgetCache() {
+    this.storage.forgetCache();
   }
 
   private warnAboutEncrypting(methodName: string) {

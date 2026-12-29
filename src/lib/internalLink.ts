@@ -31,7 +31,8 @@ export enum INTERNAL_LINK_TYPE {
   ADD_AI_STYLE,
   CONTACT_TOKEN,
   WALLET_SEND,
-  TON_CONNECT
+  TON_CONNECT,
+  BOT_INVITE
 };
 
 export type InternalLink =
@@ -65,7 +66,8 @@ export type InternalLink =
   InternalLink.InternalLinkAddAiStyle |
   InternalLink.InternalLinkContactToken |
   InternalLink.InternalLinkWalletSend |
-  InternalLink.InternalLinkTonConnect;
+  InternalLink.InternalLinkTonConnect |
+  InternalLink.InternalLinkBotInvite;
 
 export namespace InternalLink {
   export interface InternalLinkMessage {
@@ -84,6 +86,7 @@ export namespace InternalLink {
     text?: string,
     game?: string,
     free?: string, // a code that removes the owner's message fee for the one who follows the link
+    referer?: string, // the code of the affiliate who shared the link
     stack?: ChatSetPeerOptions['stack']
   }
 
@@ -152,7 +155,8 @@ export namespace InternalLink {
     appname: string,
     startapp?: string,
     masked?: boolean,
-    mode?: 'compact' | 'fullscreen'
+    mode?: 'compact' | 'fullscreen',
+    referer?: string // the code of the affiliate who shared the link
   }
 
   export interface InternalLinkAddList {
@@ -267,6 +271,11 @@ export namespace InternalLink {
     slug: string
   }
 
+  export interface InternalLinkBotInvite {
+    _: INTERNAL_LINK_TYPE.BOT_INVITE,
+    username: string
+  }
+
   export interface InternalLinkContactToken {
     _: INTERNAL_LINK_TYPE.CONTACT_TOKEN,
     token: string,
@@ -306,4 +315,5 @@ export type InternalLinkTypeMap = {
   [INTERNAL_LINK_TYPE.CONTACT_TOKEN]: InternalLink.InternalLinkContactToken,
   [INTERNAL_LINK_TYPE.WALLET_SEND]: InternalLink.InternalLinkWalletSend,
   [INTERNAL_LINK_TYPE.TON_CONNECT]: InternalLink.InternalLinkTonConnect,
+  [INTERNAL_LINK_TYPE.BOT_INVITE]: InternalLink.InternalLinkBotInvite
 };

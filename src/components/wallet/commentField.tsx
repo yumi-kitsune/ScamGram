@@ -7,6 +7,7 @@
 import {createUniqueId, Show} from 'solid-js';
 import I18n from '@lib/langPack';
 import classNames from '@helpers/string/classNames';
+import isImeKeyEvent from '@helpers/dom/isImeKeyEvent';
 import shake from '@helpers/dom/shake';
 import {InputFieldTsx} from '@components/inputFieldTsx';
 import {IconTsx} from '@components/iconTsx';
@@ -30,7 +31,7 @@ export default function WalletCommentField(props: {
   const counterId = createUniqueId();
   const left = () => commentBytesLeft(props.value);
   const counting = () => left() <= COMMENT_WARN_BYTES;
-  let container: HTMLDivElement;
+  let container!: HTMLDivElement;
   props.handleRef?.({
     refuse: () => {
       navigator.vibrate?.([12, 60, 10]);
@@ -54,7 +55,7 @@ export default function WalletCommentField(props: {
         instanceRef={(field) => {
           field.input.addEventListener('keydown', (e) => {
             // * the Enter that picks an IME candidate, or one held down, is no send
-            if(e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !e.repeat && props.onEnter) {
+            if(e.key === 'Enter' && !e.shiftKey && !isImeKeyEvent(e) && !e.repeat && props.onEnter) {
               e.preventDefault();
               props.onEnter();
             }
@@ -68,17 +69,19 @@ export default function WalletCommentField(props: {
         </span>
       </Show>
       {/* * one button for both states: a toggle keeps its focus */}
-      <Show when={!!props.lock}>
-        <button
-          type="button"
-          class={classNames('btn-icon', styles.lock, props.lock.encrypted && styles.locked)}
-          aria-label={I18n.format('WalletMakeCommentPublic', true)}
-          aria-pressed={!props.lock.encrypted}
-          disabled={props.disabled}
-          onClick={() => props.lock.onToggle()}
-        >
-          <IconTsx icon={props.lock.encrypted ? 'lock' : 'lockoff'} />
-        </button>
+      <Show when={props.lock}>
+        {(lock) => (
+          <button
+            type="button"
+            class={classNames('btn-icon', styles.lock, lock().encrypted && styles.locked)}
+            aria-label={I18n.format('WalletMakeCommentPublic', true)}
+            aria-pressed={!lock().encrypted}
+            disabled={props.disabled}
+            onClick={() => lock().onToggle()}
+          >
+            <IconTsx icon={lock().encrypted ? 'lock' : 'lockoff'} />
+          </button>
+        )}
       </Show>
     </div>
   );

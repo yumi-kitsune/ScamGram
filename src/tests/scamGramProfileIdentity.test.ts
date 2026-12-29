@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {useChatInputEditorHarness} from '@/tests/helpers/chatInputEditorHarness';
 import {dispatchPaste} from '@/tests/helpers/chatInputEditor';
 import {AppMessagesManager} from '@appManagers/appMessagesManager';
@@ -14,7 +15,7 @@ describe('ScamGram profile ID', () => {
       _: 'user', pFlags: {}, id: 9876543210, first_name: 'Alex 🦊', last_name: 'Chen',
       phone: '5550101', access_hash: 'local-only'
     };
-    const {text, html} = prepareTextWithEntitiesForCopying(formatProfileIdentity(user));
+    const {text, html} = prepareTextWithEntitiesForCopying(formatProfileIdentity(user)!);
     expect(text).toBe('9876543210 --- Alex 🦊 Chen');
     expect(html).not.toMatch(/5550101|local-only/);
 
@@ -33,7 +34,7 @@ describe('ScamGram profile ID', () => {
 
   it('keeps the bot ID on the entire name, even with markup, RTL text and no last name', () => {
     const bot: User.user = {_: 'user', pFlags: {bot: true}, id: 42, username: 'examplebot', first_name: 'سارة\u202e\n<A&B>'};
-    const {text, html} = prepareTextWithEntitiesForCopying(formatProfileIdentity(bot));
+    const {text, html} = prepareTextWithEntitiesForCopying(formatProfileIdentity(bot)!);
     const {editor, input} = mountEditor();
     dispatchPaste(input, html, text);
     expect(editor.getRichValue()).toMatchObject({

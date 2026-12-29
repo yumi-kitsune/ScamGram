@@ -1,9 +1,10 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {readFileSync} from 'fs';
 import {resolve} from 'path';
 import {createRequire} from 'module';
 import {describe, expect, it} from 'vitest';
 import generated from '@lib/settingsSearch/generated';
-import {getSections} from '@lib/settingsSearch/registry';
+import {getEntries, getSections} from '@lib/settingsSearch/registry';
 import lang from '../lang';
 import langSign from '../langSign';
 
@@ -26,8 +27,8 @@ describe('settings search index', () => {
     }
 
     for(const section of generated.sections) {
-      for(const key of [section.titleLangKey, ...(section.aliasLangKeys || [])].filter(Boolean)) {
-        expect(strings, `section ${section.id}`).toHaveProperty(key);
+      for(const key of [section.titleLangKey, ...(section.aliasLangKeys || [])]) {
+        if(key) expect(strings, `section ${section.id}`).toHaveProperty(key);
       }
     }
   });
@@ -49,11 +50,13 @@ describe('settings search index', () => {
       if(section.parentId) expect(sectionIds.has(section.parentId)).toBe(true);
 
       const seen = new Set<string>();
-      let current = section;
-      while(current?.parentId) {
+      let current: typeof section | undefined = section;
+      while(current) {
+        const parentId: string | undefined = current.parentId;
+        if(!parentId) break;
         expect(seen.has(current.id), `cycle at ${current.id}`).toBe(false);
         seen.add(current.id);
-        current = generated.sections.find((other) => other.id === current.parentId);
+        current = generated.sections.find((other) => other.id === parentId);
       }
     }
   });
@@ -90,6 +93,12 @@ describe('settings search index', () => {
     for(const key of ['ChatBackground', 'BlockedUsers', 'TwoStepVerification', 'AutoDeleteMessages', 'TextSize', 'GeneralSettings.IncreaseContrast']) {
       expect(byKey.has(key as any), `missing ${key}`).toBe(true);
     }
+  });
+
+  it('finds the keyboard and screen-reader switch in General: the Experimental tab, which has it too, is not searched', () => {
+    const entries = getEntries().filter((entry) => entry.titleLangKey === 'Experimental.A11y');
+    expect(entries.map((entry) => entry.sectionId)).toEqual(['AppGeneralSettingsTab']);
+    expect(lang['Experimental.A11y.SearchKeywords'].split(', ')).toEqual(expect.arrayContaining(['accessibility', 'screen reader']));
   });
 
   it('leaves out what a tab only shows in a toast it builds, with no control on the screen to point at', () => {

@@ -1,7 +1,7 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {expect, it, vi} from 'vitest';
 import {getMiddleware} from '@helpers/middleware';
-import generateFakeIcon from '@components/generateFakeIcon';
-import {bindScamBubble, watchScamTitle} from '@components/scamGram/warnings';
+import {bindScamBubble, getScamBadge, watchScamTitle} from '@components/scamGram/warnings';
 import type PeerTitle from '@components/peerTitle';
 
 const {topics, listeners} = vi.hoisted(() => ({
@@ -22,13 +22,13 @@ vi.mock('@lib/langPack', () => ({
 }));
 
 it('preserves Telegram-only warning badges and gives listed users a topic link', () => {
-  expect(generateFakeIcon({})).toBeUndefined();
-  expect(generateFakeIcon({scam: true}).tagName).toBe('SPAN');
-  expect(generateFakeIcon({fake: true}).textContent).toBe('FakeMessage');
-  const badge = generateFakeIcon({fake: true}, 17);
-  expect(badge.textContent).toBe('ScamMessage');
-  expect(badge.getAttribute('href')).toBe('#@scamtrackinglist?thread=17');
-  expect(badge.getAttribute('aria-label')).toBeTruthy();
+  expect(getScamBadge({})).toBeUndefined();
+  expect(getScamBadge({scam: true})?.tagName).toBe('SPAN');
+  expect(getScamBadge({fake: true})?.textContent).toBe('FakeMessage');
+  const badge = getScamBadge({fake: true}, 17);
+  expect(badge?.textContent).toBe('ScamMessage');
+  expect(badge?.getAttribute('href')).toBe('#@scamtrackinglist?thread=17');
+  expect(badge?.getAttribute('aria-label')).toBeTruthy();
 });
 
 it('updates an existing bubble and title when a listing appears, moves or is removed', () => {
@@ -46,7 +46,7 @@ it('updates an existing bubble and title when a listing appears, moves or is rem
     topics.set(50, topic);
     listeners.forEach((fn) => fn());
     expect(name.children).toHaveLength(1);
-    expect(name.firstElementChild.getAttribute('href')).toBe(`#@scamtrackinglist?thread=${topic}`);
+    expect(name.firstElementChild?.getAttribute('href')).toBe(`#@scamtrackinglist?thread=${topic}`);
     expect(bubble.classList.contains('scamgram-warning')).toBe(true);
     watchScamTitle(title, 50);
   }

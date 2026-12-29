@@ -2,7 +2,7 @@ import type {AppMessagesManager} from '@appManagers/appMessagesManager';
 import IS_TOUCH_SUPPORTED from '@environment/touchSupport';
 import findAndSplice from '@helpers/array/findAndSplice';
 import cancelEvent from '@helpers/dom/cancelEvent';
-import {attachClickEvent, simulateClickEvent} from '@helpers/dom/clickEvent';
+import {attachClickEvent, isMousePressTakenAsClick, simulateClickEvent} from '@helpers/dom/clickEvent';
 import filterChatPhotosMessages from '@helpers/filterChatPhotosMessages';
 import getChatPhotosCount from '@helpers/getChatPhotosCount';
 import ListenerSetter from '@helpers/listenerSetter';
@@ -17,17 +17,16 @@ import choosePhotoSize from '@appManagers/utils/photos/choosePhotoSize';
 import {avatarNew, wrapPhotoToAvatar} from '@components/avatarNew';
 import Scrollable from '@components/scrollable';
 import SwipeHandler from '@components/swipeHandler';
-import wrapPhoto from '@components/wrappers/photo';
 import openAvatarViewer from '@components/mediaViewer/openAvatarViewer';
 import Icon from '@components/icon';
 import apiManagerProxy from '@lib/apiManagerProxy';
-import {createEffect, createRoot, on} from 'solid-js';
+import {createEffect, createRoot} from 'solid-js';
 import {usePeerProfileAppearance} from '@hooks/useProfileColors';
 import {getHexColorFromTelegramColor} from '@helpers/color';
 import wrapEmojiPattern from '@components/wrappers/emojiPattern';
 import {useCollapsable} from '@hooks/useCollapsable';
 import deferredPromise, {CancellablePromise} from '@helpers/cancellablePromise';
-import useIsNightTheme from '@hooks/useIsNightTheme';
+import {subscribeOn} from '@helpers/solid/subscribeOn';
 import customProperties from '@helpers/dom/customProperties';
 import findUpClassName from '@helpers/dom/findUpClassName';
 import {getOverlayRoot} from '@helpers/appWindow';
@@ -62,15 +61,15 @@ export default class PeerProfileAvatars {
   private tabs: HTMLDivElement;
   private listLoader: ListLoader<Photo.photo['id'] | Message.messageService, Photo.photo['id'] | Message.messageService>;
   private peerId: PeerId;
-  private threadId: number;
+  private threadId?: number;
   private intersectionObserver: IntersectionObserver;
   private loadCallbacks: Map<Element, () => void>;
   private listenerSetter: ListenerSetter;
   private swipeHandler: SwipeHandler;
   private middlewareHelper: MiddlewareHelper;
   private hasBackgroundColor: boolean;
-  private emojiPatternCanvas: HTMLCanvasElement;
-  private unfold: (e?: MouseEvent) => void;
+  private emojiPatternCanvas?: HTMLCanvasElement;
+  private unfold?: (e?: MouseEvent) => void;
   private fakeAvatar: ReturnType<typeof avatarNew>;
   private hasNoPhoto: boolean;
   private videoProgressRAF: number;
@@ -78,7 +77,7 @@ export default class PeerProfileAvatars {
   private uploadInProgress: boolean;
   private uploadPreloader: ProgressivePreloader;
   private photosByElement = new WeakMap<HTMLElement, Photo.photo>();
-  private fallbackPhotoId: Photo.photo['id'];
+  private fallbackPhotoId?: Photo.photo['id'];
   private fallbackAppended: boolean;
   public onNeedWhiteChanged: (needWhite: boolean) => void;
 
@@ -197,20 +196,18 @@ export default class PeerProfileAvatars {
         (clickX > (rect.width * SWITCH_ZONE) && clickX < (rect.width - rect.width * SWITCH_ZONE))) {
         const peerId = this.peerId;
 
-        const targets: {element: HTMLElement, item: Photo.photo['id'] | Message.messageService}[] = [];
-        this.listLoader.previous.concat(this.listLoader.current, this.listLoader.next).forEach((item, idx) => {
-          targets.push({
-            element: this.avatars.children[idx] as HTMLElement,
-            item
-          });
-        });
-
-        const prevTargets = targets.slice(0, this.listLoader.previous.length);
+        const prevLength = this.listLoader.previous.length;
+        const prevTargets = this.listLoader.previous.map((item, idx) => ({
+          element: this.avatars.children[idx] as HTMLElement,
+          item
+        }));
         // the viewer's own loader owns the public (fallback) photo and keeps it last: passing it through here would re-anchor it (duplicates) or leave it not last
-        const nextTargets = targets.slice(this.listLoader.previous.length + 1)
-        .filter((target) => target.item !== this.fallbackPhotoId);
+        const nextTargets = this.listLoader.next.map((item, idx) => ({
+          element: this.avatars.children[prevLength + 1 + idx] as HTMLElement,
+          item
+        })).filter((target) => target.item !== this.fallbackPhotoId);
 
-        const target = this.avatars.children[this.listLoader.previous.length] as HTMLElement;
+        const target = this.avatars.children[prevLength] as HTMLElement;
         const currentItem = this.listLoader.current;
         const currentPhoto = typeof(currentItem) === 'object' ?
           getPhotoFromAvatarMessage(currentItem) :
@@ -264,6 +261,9 @@ export default class PeerProfileAvatars {
         return false;
       },
       verifyTouchTarget: (e) => {
+        // * it turns the photo
+        if(isMousePressTakenAsClick(e)) return false;
+
         if(!checkScrollTop()) {
           cancelNextClick();
           cancelEvent(e as any as Event);
@@ -413,11 +413,11 @@ export default class PeerProfileAvatars {
     }
 
     // where the next page starts: the oldest message the server gave, not the oldest shown (the current photo is taken out of the first page and would be given again)
-    let chatPhotosOffsetId: number;
-    const listLoader: PeerProfileAvatars['listLoader'] = this.listLoader = new ListLoader({
+    let chatPhotosOffsetId: number | undefined;
+    const listLoader: PeerProfileAvatars['listLoader'] = this.listLoader = new ListLoader<Photo.photo['id'] | Message.messageService, Photo.photo['id'] | Message.messageService>({
       loadCount: 50,
       loadMore: (anchor, older, loadCount) => {
-        if(!older) return Promise.resolve({count: undefined, items: []});
+        if(!older) return Promise.resolve({count: 0, items: []});
 
         if(peerId.isUser()) {
           const maxId: Photo.photo['id'] = anchor as any;
@@ -454,9 +454,16 @@ export default class PeerProfileAvatars {
           return Promise.all(promises).then(async(result) => {
             const value = result.pop() as typeof result[1];
 
-            let {messages, history} = value;
+            const {history} = value;
+            let messages = value.messages;
             if(!messages) {
-              messages = value.messages = history.map((mid) => apiManagerProxy.getMessageByPeer(peerId, mid));
+              messages = [];
+              for(const mid of history) {
+                const message = apiManagerProxy.getMessageByPeer(peerId, mid);
+                if(message) messages.push(message);
+                else if(value.count != null) --value.count;
+              }
+              value.messages = messages;
             }
 
             const oldestMid = history?.length ? history[history.length - 1] : messages[messages.length - 1]?.mid;
@@ -468,9 +475,9 @@ export default class PeerProfileAvatars {
             if(!listLoader.current) {
               const chatFull = result[0];
               const chatPhoto = chatFull?.chat_photo;
-              const message = findAndSplice(messages, (message) => {
-                return ((message as Message.messageService).action as MessageAction.messageActionChannelEditPhoto).photo.id === chatPhoto?.id;
-              }) as Message.messageService;
+              const message = chatPhoto ? findAndSplice(messages, (message) => {
+                return ((message as Message.messageService).action as MessageAction.messageActionChannelEditPhoto).photo?.id === chatPhoto.id;
+              }) as Message.messageService | undefined : undefined;
 
               const current = listLoader.current = message || (chatPhoto && await managers.appMessagesManager.generateFakeAvatarMessage(this.peerId, chatPhoto));
               count = getChatPhotosCount(value.count, messages.length, !message && !!current);
@@ -611,7 +618,7 @@ export default class PeerProfileAvatars {
 
   private _applyAppearance() {
     const middleware = this.middlewareHelper.get();
-    const renderBackgroundEmoji = (docId: DocId, hasBgColor: boolean) => {
+    const renderBackgroundEmoji = (docId: DocId | undefined, hasBgColor: boolean) => {
       this.emojiPatternCanvas?.remove();
       this.emojiPatternCanvas = undefined;
 
@@ -622,9 +629,14 @@ export default class PeerProfileAvatars {
       const CANVAS_WIDTH = 393;
       const CANVAS_HEIGHT = 258;
 
-      const canvas = this.emojiPatternCanvas = document.createElement('canvas');
-      canvas.classList.add('profile-avatars-pattern');
+      const canvas = document.createElement('canvas');
       const ctx = canvas.getContext('2d');
+      if(!ctx) {
+        return;
+      }
+
+      this.emojiPatternCanvas = canvas;
+      canvas.classList.add('profile-avatars-pattern');
 
       const dpr = window.devicePixelRatio;
       canvas.width = CANVAS_WIDTH * dpr;
@@ -653,7 +665,7 @@ export default class PeerProfileAvatars {
         canvas.style.mixBlendMode = 'unset';
       }
 
-      let pattern: HTMLCanvasElement;
+      let pattern: HTMLCanvasElement | undefined;
       const draw = () => {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         if(hasBgColor) drawHalo();
@@ -713,13 +725,13 @@ export default class PeerProfileAvatars {
         draw();
       });
 
-      this.container.prepend(this.emojiPatternCanvas);
+      this.container.prepend(canvas);
 
       return deferred;
     };
 
-    const setBackgroundColors = (bgColors: number[], radial?: boolean) => {
-      let backgroundStr: string;
+    const setBackgroundColors = (bgColors: number[] | undefined, radial?: boolean) => {
+      let backgroundStr = '';
       if(bgColors) {
         const colors = bgColors.map((color) => getHexColorFromTelegramColor(color));
         if(colors.length === 1) {
@@ -742,15 +754,16 @@ export default class PeerProfileAvatars {
       setBackgroundColors(bgColors, radial);
       this.setCollapsed(this.isCollapsed());
 
-      const isNightTheme = useIsNightTheme();
-      createEffect(on(
-        isNightTheme,
-        () => {
-          const promise = renderBackgroundEmoji(backgroundEmojiId, !!bgColors);
-          if(promise) promise.then(deferred.resolve.bind(deferred));
-          else deferred.resolve();
-        }
-      ));
+      const renderEmoji = () => {
+        const promise = renderBackgroundEmoji(backgroundEmojiId, !!bgColors);
+        if(promise) promise.then(deferred.resolve.bind(deferred));
+        else deferred.resolve();
+      };
+
+      renderEmoji();
+      // * not useIsNightTheme: day and light differ too, and in an effect it follows the setting, which changes before
+      // * the colors do
+      subscribeOn(rootScope)('theme_changed', renderEmoji);
     });
 
     return deferred;
@@ -776,7 +789,7 @@ export default class PeerProfileAvatars {
     this.container.classList.toggle('is-single', this.tabs.childElementCount <= 1);
   }
 
-  public processItem = async(photoId: Photo.photo['id'] | Message.messageService) => {
+  public processItem = async(photoId?: Photo.photo['id'] | Message.messageService) => {
     const middleware = this.middlewareHelper.get();
     const avatar = document.createElement('div');
     avatar.classList.add(PeerProfileAvatars.BASE_CLASS + '-avatar', 'media-container', 'hide');
@@ -784,7 +797,7 @@ export default class PeerProfileAvatars {
     const isFirst = this.avatars.childElementCount === 0;
     this.avatars.append(avatar);
 
-    let photo: Photo.photo;
+    let photo: Photo.photo | undefined;
     if(photoId) {
       photo = typeof(photoId) !== 'object' ?
         await this.managers.appPhotosManager.getPhoto(photoId) :
@@ -832,31 +845,6 @@ export default class PeerProfileAvatars {
 
       avatar.append(avatarElem.node);
       avatar.classList.remove('hide');
-
-      return;
-      if(photo) {
-        const res = await wrapPhoto({
-          container: avatar,
-          photo,
-          size: choosePhotoSize(photo, 420, 420, false),
-          withoutPreloader: true
-        });
-
-        [res.images.thumb, res.images.full].filter(Boolean).forEach((img) => {
-          img.classList.add('avatar-photo');
-        });
-      } else {
-        const _avatar = avatarNew({
-          middleware,
-          size: 'full',
-          isBig: true,
-          peerId: this.peerId
-        });
-        await _avatar.readyThumbPromise;
-        avatar.append(_avatar.node);
-      }
-
-      avatar.classList.remove('hide');
     };
 
     if(this.avatars.childElementCount <= LOAD_NEAREST) {
@@ -876,6 +864,10 @@ export default class PeerProfileAvatars {
   };
 
   private loadNearestToTarget(target: Element) {
+    if(!target?.parentElement) {
+      return;
+    }
+
     const children = Array.from(target.parentElement.children);
     const idx = children.indexOf(target);
     const slice = children.slice(Math.max(0, idx - LOAD_NEAREST), Math.min(children.length, idx + LOAD_NEAREST));

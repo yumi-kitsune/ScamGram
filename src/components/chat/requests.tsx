@@ -9,6 +9,7 @@ import {ONE_DAY} from '@helpers/date';
 import {MiddlewareHelper, getMiddleware} from '@helpers/middleware';
 import {AckedResult} from '@lib/superMessagePort';
 import {Accessor, createEffect, createSignal, Show} from 'solid-js';
+import openTabOf from '@components/openTabOf';
 import TopbarPlate, {createTopbarPlate, TopbarPlateController} from '@components/chat/topbarPlate';
 import {hotReloadGuard} from '@lib/solidjs/hotReloadGuardProvider';
 
@@ -23,7 +24,7 @@ type RequestData = {
 
 export type ChatRequestsPlate = TopbarPlateController & {
   set: (peerId: PeerId, peerIds: PeerId[], length: number) => Promise<() => void>,
-  unset: (peerId: PeerId) => void,
+  unset: (peerId?: PeerId) => void,
   setPeerId: (peerId: PeerId) => Promise<AckedResult<() => void>>
 };
 
@@ -72,11 +73,10 @@ export default function createChatRequestsPlate(
 
   let currentPeerId: PeerId | undefined;
 
-  const onOpen = async() => {
-    if(hotReloadGuard.appSidebarRight.isTabExists(hotReloadGuard.tabs.AppChatRequestsTab)) return;
-    const tab = hotReloadGuard.appSidebarRight.createTab(hotReloadGuard.tabs.AppChatRequestsTab);
-    await tab.open(chat.peerId.toChatId());
-    hotReloadGuard.appSidebarRight.toggleSidebar(true);
+  const onOpen = () => {
+    const {appSidebarRight, tabs} = hotReloadGuard;
+    openTabOf(appSidebarRight, tabs.AppChatRequestsTab, chat.peerId.toChatId());
+    appSidebarRight.reveal();
   };
 
   const onClose = () => {
@@ -93,7 +93,7 @@ export default function createChatRequestsPlate(
     render: () => <RequestsPlateBody data={data} onOpen={onOpen} onClose={onClose} />
   });
 
-  const unset = (peerId: PeerId) => {
+  const unset = (peerId?: PeerId) => {
     currentPeerId = peerId;
     const prev = data();
     if(prev) prev.avatarsMiddleware.destroy();
@@ -134,7 +134,7 @@ export default function createChatRequestsPlate(
             return set(
               peerId,
               recentRequesters.slice(0, 3).map((userId) => userId.toPeerId(false)),
-              (peerFull as ChatFull.channelFull).requests_pending
+              (peerFull as ChatFull.channelFull).requests_pending ?? 0
             );
           } else {
             return set(peerId, [], 0);

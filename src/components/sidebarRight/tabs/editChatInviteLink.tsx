@@ -3,12 +3,13 @@ import {formatFullSentTime} from '@helpers/date';
 import {attachClickEvent} from '@helpers/dom/clickEvent';
 import findUpAsChild from '@helpers/dom/findUpAsChild';
 import placeCaretAtEnd from '@helpers/dom/placeCaretAtEnd';
+import shake from '@helpers/dom/shake';
 import formatDuration from '@helpers/formatDuration';
 import clamp from '@helpers/number/clamp';
 import {i18n, LangPackKey} from '@lib/langPack';
 import ButtonCorner from '@components/buttonCorner';
 import CheckboxFieldTsx from '@components/checkboxFieldTsx';
-import InputField from '@components/inputField';
+import InputField, {InputState} from '@components/inputField';
 import {InputFieldTsx} from '@components/inputFieldTsx';
 import {InputStarsField} from '@components/popups/makePaid';
 import {InputRightNumber} from '@components/popups/payment';
@@ -41,8 +42,8 @@ const EditChatInviteLink: Component = () => {
   const {chatId, invite} = tab.payload;
 
   let nameInputField!: InputField;
-  let usersLimitSelector: RangeStepsSelector<number>;
-  let expirySelector: RangeStepsSelector<number | Date>;
+  let usersLimitSelector: RangeStepsSelector<number | undefined>;
+  let expirySelector: RangeStepsSelector<number | Date | undefined>;
   let paidLinkInputField: InputField;
 
   let timePeriodContent!: HTMLDivElement;
@@ -58,7 +59,11 @@ const EditChatInviteLink: Component = () => {
 
   const onPaidLinkChange = (checked: boolean) => {
     setApproveDisabled(checked);
-    setApproveCaption(i18n(checked ? 'ApproveNewMembersDescription' : 'InviteLink.AdminApproval.Disabled'));
+    if(checked) {
+      setApproveNewMembers(false);
+      setUsersLimitHidden(false);
+    }
+    setApproveCaption(i18n(checked ? 'InviteLink.AdminApproval.Disabled' : 'ApproveNewMembersDescription'));
     paidWrapper()?.classList.toggle('hide', !checked);
   };
 
@@ -85,6 +90,13 @@ const EditChatInviteLink: Component = () => {
     tab.content.append(confirmBtn);
 
     attachClickEvent(confirmBtn, async() => {
+      const stars = !invite && paidLink() ? +paidLinkInputField.value : undefined;
+      if(stars === 0) {
+        paidLinkInputField.setError('SuggestedPosts.EnterPrice.Label');
+        shake(paidLinkInputField.container);
+        return;
+      }
+
       const removeLoader = setButtonLoader(confirmBtn);
       refreshElapsedPeriod();
 
@@ -98,7 +110,7 @@ const EditChatInviteLink: Component = () => {
           const result = await tab.managers.appChatInvitesManager.editExportedChatInvite({
             chatId,
             link: invite.link,
-            expireDate,
+            expireDate: expireDate === invite.expire_date ? undefined : expireDate,
             requestNeeded,
             title,
             usageLimit
@@ -112,7 +124,7 @@ const EditChatInviteLink: Component = () => {
             requestNeeded,
             usageLimit,
             expireDate,
-            stars: paidLink() ? +paidLinkInputField.value : undefined
+            stars
           }) as ChatInvite;
         }
       } catch(err) {
@@ -140,8 +152,10 @@ const EditChatInviteLink: Component = () => {
         max: appConfig.stars_subscription_amount_max,
         middleware: tab.middlewareHelper.get(),
         onValue: (stars) => {
-          rightLabel.replaceChildren(...(stars ? [
-            i18n('InviteLink.Subscription.Price', ['$' + (appConfig.stars_usd_sell_rate_x1000 / 1000 * stars / 100).toFixed(2)])
+          if(stars) paidLinkInputField?.setState(InputState.Neutral);
+          const rate = appConfig.stars_usd_sell_rate_x1000;
+          rightLabel.replaceChildren(...(stars && rate ? [
+            i18n('InviteLink.Subscription.Price', ['$' + (rate / 1000 * stars / 100).toFixed(2)])
           ] : []));
         }
       });
@@ -174,6 +188,7 @@ const EditChatInviteLink: Component = () => {
     {
       const range: typeof expirySelector = expirySelector = new RangeStepsSelector({
         generateStep: (value) => {
+          if(value === undefined) return ['∞', undefined];
           const formatted = formatDuration(value instanceof Date ? getExpireDate(value) - getServerTime() : value, 1);
           return [wrapFormattedDuration(formatted, false), value];
         },
@@ -201,16 +216,17 @@ const EditChatInviteLink: Component = () => {
       const steps = range.generateSteps(stepValues);
       range.setSteps(steps, steps.length - 1);
 
-      if(invite && invite.expire_date && invite.expire_date > getServerTime()) {
-        setCustomTimestamp(invite.expire_date);
+      if(invite?.expire_date) {
+        if(invite.expire_date > getServerTime()) setCustomTimestamp(invite.expire_date);
+        else range.setSteps([[i18n('ExportedInvitation.Status.Expired'), new Date(invite.expire_date * 1000)], ...steps.slice(1)], 0);
       }
 
       const row = wrapSolidComponent(
         () => (
           <Row clickable={() => {
             let initDate: Date, shown: number;
-            if(range.value) {
-              refreshElapsedPeriod();
+            refreshElapsedPeriod();
+            if(expireDate > getServerTime()) {
               shown = expireDate;
               initDate = makeDateFromTimestamp(shown);
             } else {
@@ -239,7 +255,7 @@ const EditChatInviteLink: Component = () => {
 
     {
       const range: typeof usersLimitSelector = usersLimitSelector = new RangeStepsSelector({
-        generateStep: (value) => ['' + value, value],
+        generateStep: (value) => [value === undefined ? '∞' : '' + value, value],
         generateSteps: (values) => {
           return [
             ...values.map(range.generateStep),

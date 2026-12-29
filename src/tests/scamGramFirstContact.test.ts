@@ -34,7 +34,7 @@ function fixture() {
   };
   const attach = () => {
     const resumed = watchScamContacts(managers as unknown as Parameters<typeof watchScamContacts>[0]);
-    const [name, handler] = managers.apiUpdatesManager.addEventListener.mock.lastCall;
+    const [name, handler] = managers.apiUpdatesManager.addEventListener.mock.lastCall!;
     expect(name).toBe('updateNewMessage');
     return Object.assign((message: Message = incoming()) => handler({message}), {resumed});
   };

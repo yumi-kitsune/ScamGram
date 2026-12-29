@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import deferredPromise from '@helpers/cancellablePromise';
 import {getMiddleware} from '@helpers/middleware';
@@ -120,10 +121,10 @@ describe('selector dialog readiness', () => {
     await vi.waitFor(() => expect(mocks.addDialogNew.mock.results[0].value.dom.lastMessageSpan.textContent).toBe('Custom subtitle'));
     expect(finished).toBe(false);
     expect(selector.list.childElementCount).toBe(0);
-    titles.get(peerId(1)).resolve();
+    titles.get(peerId(1))!.resolve();
     await Promise.resolve();
     expect(selector.list.childElementCount).toBe(0);
-    avatars.get(peerId(1)).resolve();
+    avatars.get(peerId(1))!.resolve();
     await rendering;
     expect(selector.list.textContent).toBe('TitleAvatarCustom subtitle');
   });
@@ -133,12 +134,12 @@ describe('selector dialog readiness', () => {
     existing.dataset.peerId = '9';
     selector.list.append(existing);
     const rendering = render([peerId(1), peerId(2)], append);
-    titles.get(peerId(2)).resolve();
-    avatars.get(peerId(2)).resolve();
+    titles.get(peerId(2))!.resolve();
+    avatars.get(peerId(2))!.resolve();
     await Promise.resolve();
     expect(selector.list.children).toHaveLength(1);
-    titles.get(peerId(1)).resolve();
-    avatars.get(peerId(1)).resolve();
+    titles.get(peerId(1))!.resolve();
+    avatars.get(peerId(1))!.resolve();
     await rendering;
     expect([...selector.list.children].map((element) => (element as HTMLElement).dataset.peerId))
     .toEqual(append ? ['9', '1', '2'] : ['2', '1', '9']);
@@ -157,8 +158,8 @@ describe('selector dialog readiness', () => {
       processElementAfter
     });
     const rendering = render([peerId(1)]);
-    titles.get(peerId(1)).resolve();
-    avatars.get(peerId(1)).resolve();
+    titles.get(peerId(1))!.resolve();
+    avatars.get(peerId(1))!.resolve();
     if(stage === 'customization') await vi.waitFor(() => expect(processElementAfter).toHaveBeenCalled());
     expect(selector.list.children).toHaveLength(0);
     ready.resolve();
@@ -169,11 +170,11 @@ describe('selector dialog readiness', () => {
   it.each([true, false])('preserves insertion order across concurrent batches when append is %s', async(append) => {
     const first = render([peerId(1)], append);
     const second = render([peerId(2)], append);
-    titles.get(peerId(2)).resolve();
-    avatars.get(peerId(2)).resolve();
+    titles.get(peerId(2))!.resolve();
+    avatars.get(peerId(2))!.resolve();
     await second;
-    titles.get(peerId(1)).resolve();
-    avatars.get(peerId(1)).resolve();
+    titles.get(peerId(1))!.resolve();
+    avatars.get(peerId(1))!.resolve();
     await first;
     expect([...selector.list.children].map((element) => (element as HTMLElement).dataset.peerId))
     .toEqual(append ? ['1', '2'] : ['2', '1']);
@@ -204,6 +205,22 @@ describe('selector dialog readiness', () => {
     expect(mocks.addDialogNew).not.toHaveBeenCalled();
   });
 
+  it('removes the row of a peer, not their name in a row above', async() => {
+    const above = document.createElement('a');
+    above.dataset.peerId = '1';
+    const name = document.createElement('span');
+    name.dataset.peerId = '2';
+    above.append(name);
+    const row = document.createElement('a');
+    row.dataset.peerId = '2';
+    selector.list.append(above, row);
+    Object.assign(selector, {promise: Promise.resolve()});
+
+    selector.deletePeerId(peerId(2));
+    expect([...selector.list.children]).toEqual([above]);
+    expect(name.isConnected).toBe(true);
+  });
+
   it('does not wait for or reinsert a peer removed while its row was loading', async() => {
     const subtitle = deferredPromise<HTMLElement>();
     const processElementAfter = vi.fn();
@@ -214,8 +231,8 @@ describe('selector dialog readiness', () => {
     const rendering = render([peerId(1), peerId(2)]);
     Object.assign(selector, {promise: rendering});
     selector.deletePeerId(peerId(1));
-    titles.get(peerId(2)).resolve();
-    avatars.get(peerId(2)).resolve();
+    titles.get(peerId(2))!.resolve();
+    avatars.get(peerId(2))!.resolve();
     await rendering;
     expect([...selector.list.children].map((element) => (element as HTMLElement).dataset.peerId)).toEqual(['2']);
     expect((selector as any).pendingLists.size).toBe(0);
@@ -249,10 +266,10 @@ describe('selector dialog readiness', () => {
     expect(rowAlive()).toBe(false);
   });
   it('titles each source\'s rows once, and puts a member joining first under the members\' title', async() => {
-    const renderStage = (ids: PeerId[], append: boolean, stage: string): Promise<void> => (selector as any).renderResults(ids, append, stage);
+    const renderStage = (ids: PeerId[], append: boolean | undefined, stage: string): Promise<void> => (selector as any).renderResults(ids, append, stage);
     const ready = (ids: number[]) => ids.forEach((id) => {
-      titles.get(peerId(id)).resolve();
-      avatars.get(peerId(id)).resolve();
+      titles.get(peerId(id))!.resolve();
+      avatars.get(peerId(id))!.resolve();
     });
     Object.assign(selector, {
       query: '',
@@ -342,7 +359,7 @@ describe('selector channel members paging', () => {
           await selector.getMoreChannelParticipants();
         }
       },
-      rows: () => Array.from(list.children, (row) => (row as HTMLElement).dataset.peerId.toPeerId()),
+      rows: () => Array.from(list.children, (row) => (row as HTMLElement).dataset.peerId!.toPeerId()),
       offsets: (): number[] => selector.managers.appProfileManager.getParticipants.mock.calls.map(([{offset}]: any) => offset),
       leave: (peerId: PeerId) => {
         members.splice(members.indexOf(peerId), 1);
@@ -453,5 +470,31 @@ describe('selector channel members paging', () => {
     expect(selector.channelParticipantsSkipped.size).toBe(0);
     expect(selector.loadedWhat.channelParticipants).toBe(false);
     expect(selector.renderResultsFunc).not.toHaveBeenCalled();
+  });
+});
+
+describe('a choice in a selector that does not select several', () => {
+  it.each(['disabled', 'hidden'])('can be taken back, so the next one is made alone (%s)', (multiSelect) => {
+    const onChange = vi.fn();
+    const selector = Object.assign(Object.create(AppSelectPeers.prototype), {
+      container: document.createElement('div'),
+      selected: new Set(),
+      changes: [],
+      multiSelect,
+      multiSelectWasHidden: multiSelect === 'hidden',
+      onChange
+    });
+    const [refused, next] = [(1).toPeerId(), (2).toPeerId()];
+
+    selector.add({key: refused});
+    selector.removeBatch([refused]);
+    selector.add({key: next});
+
+    expect(selector.getSelected()).toEqual([next]);
+    expect(onChange.mock.calls).toEqual([
+      [1, [{key: refused, add: true}]],
+      [0, [{key: refused, add: false}]],
+      [1, [{key: next, add: true}]]
+    ]);
   });
 });

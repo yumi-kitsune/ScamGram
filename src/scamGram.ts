@@ -1,4 +1,4 @@
-import {IS_POPUP_SANDBOX, IS_WIDGET_SANDBOX} from '@config/debug';
+import {IS_SANDBOX_PAGE} from '@config/debug';
 import IS_PDF_TAB_PAGE from '@config/pdfTabPage';
 import {checkSyncNotice} from '@components/scamGram/syncNotice';
 import {startScamIndex} from '@lib/scamGram';
@@ -7,10 +7,8 @@ import {setRuntimeApiCredentials, usePersonalApiCredentials} from '@lib/scamGram
 
 async function start() {
   usePersonalApiCredentials();
-  const fixture = (import.meta.env.DEV && IS_POPUP_SANDBOX) ||
-    ((import.meta.env.DEV || import.meta.env.VITE_PREVIEW) && IS_WIDGET_SANDBOX);
   // Standalone PDF tabs only display the file passed by their opener and never connect to Telegram.
-  if(!fixture && !IS_PDF_TAB_PAGE) {
+  if(!IS_SANDBOX_PAGE && !IS_PDF_TAB_PAGE) {
     const url = new URL(location.href);
     if(url.origin === 'https://yumi-kitsune.github.io' && url.pathname.startsWith('/ScamGram/')) void checkSyncNotice();
     const edit = url.searchParams.get('apiSetup') === '1';

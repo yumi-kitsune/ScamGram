@@ -1,8 +1,8 @@
 import App from '@config/app';
 import {readApiCredentials, type ApiCredentials} from '@lib/scamGram/apiCredentials';
 
-let credentials: ApiCredentials;
-let reading: Promise<ApiCredentials | undefined>;
+let credentials: ApiCredentials | undefined;
+let reading: Promise<ApiCredentials | undefined> | undefined;
 
 function getRuntimeApiCredentials() {
   if(!credentials) throw new Error('Set up your Telegram API credentials before connecting.');
@@ -17,7 +17,7 @@ export function usePersonalApiCredentials() {
   });
 }
 
-export function setRuntimeApiCredentials(next: ApiCredentials) {
+export function setRuntimeApiCredentials(next: ApiCredentials | undefined) {
   const changed = !!credentials && (credentials.id !== next?.id || credentials.hash !== next?.hash);
   credentials = next;
   getRuntimeApiCredentials();

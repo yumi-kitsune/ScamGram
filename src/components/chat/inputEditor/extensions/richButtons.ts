@@ -28,6 +28,7 @@ import {getMiddleware} from '@helpers/middleware';
 import wrapRichText from '@lib/richTextProcessor/wrapRichText';
 import wrapTelegramRichText from '@lib/richTextProcessor/wrapTelegramRichText';
 import {inlineContentToRichText} from '@components/chat/inputEditor/richMessage';
+import {ruleAttribute} from '@components/chat/inputEditor/extensions/nodeViewHelpers';
 
 export function createRichButtonNode(schema: Schema, button: ChatInputRichButton, label?: JSONContent[]) {
   return schema.nodes[RICH_BUTTON_NODE_NAME].create(richButtonAttributes(button, label));
@@ -87,7 +88,7 @@ function renderRichButton(element: HTMLElement, attrs: RichButtonAttributes, inl
     'chat-input-rich-button',
     'rp',
     'rp-overflow',
-    ...getPageButtonClasses(color, inlineContentToRichText(attrs.label)),
+    ...getPageButtonClasses(color || undefined, inlineContentToRichText(attrs.label)),
     inline && instantViewStyles.PageButtonInline,
     icon && icon.buttonClass,
     action === 'disabled' && 'chat-input-rich-button-disabled'
@@ -164,7 +165,8 @@ function createButtonRowView({editor, getPos, node: initialNode}: NodeViewRender
   // without buttons goes away
   const updateRow = (update: (attrs: ButtonRowAttributes) => void) => {
     const position = getPos();
-    const row = typeof(position) === 'number' ? editor.state.doc.nodeAt(position) : undefined;
+    if(typeof(position) !== 'number') return;
+    const row = editor.state.doc.nodeAt(position);
     if(row?.type.name !== BUTTON_ROW_NODE_NAME) return;
     const attrs: ButtonRowAttributes = {align: row.attrs.align, buttons: [...row.attrs.buttons]};
     update(attrs);
@@ -279,13 +281,13 @@ export const ChatRichButton = Node.create({
 
   addAttributes() {
     return {
-      action: {default: 'url', rendered: false},
-      url: {default: '', rendered: false},
-      copyText: {default: '', rendered: false},
-      userId: {default: null, rendered: false},
-      color: {default: null, rendered: false},
-      link: {default: false, rendered: false},
-      label: {default: [], rendered: false}
+      action: ruleAttribute('url'),
+      url: ruleAttribute(''),
+      copyText: ruleAttribute(''),
+      userId: ruleAttribute(null),
+      color: ruleAttribute(null),
+      link: ruleAttribute(false),
+      label: ruleAttribute([])
     };
   },
 
@@ -318,8 +320,8 @@ export const ChatButtonRow = Node.create({
 
   addAttributes() {
     return {
-      align: {default: null, rendered: false},
-      buttons: {default: [], rendered: false}
+      align: ruleAttribute(null),
+      buttons: ruleAttribute([])
     };
   },
 

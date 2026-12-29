@@ -18,7 +18,7 @@ import findUpClassName from '@helpers/dom/findUpClassName';
 import findUpAsChild from '@helpers/dom/findUpAsChild';
 import cancelEvent from '@helpers/dom/cancelEvent';
 import {getMiddleware, Middleware, MiddlewareHelper} from '@helpers/middleware';
-import {BotMenuButton, BotPreviewMedia, ChannelParticipant, Chat, ChatFull, ChatParticipant, ChatParticipants, Document, Message, MessageMedia, MessagesChats, MessagesFilter, Peer, Photo, StoryItem, Update, User, UserFull, UsersUsers, WebPage} from '@layer';
+import {BotMenuButton, BotPreviewMedia, ChannelParticipant, Chat, ChatFull, ChatParticipant, ChatParticipants, Document, Message, MessageEntity, MessageMedia, MessagesChats, MessagesFilter, Peer, Photo, StoryItem, Update, User, UserFull, UsersUsers, WebPage} from '@layer';
 import SortedUserList, {SortedUserListRank} from '@components/sortedUserList';
 import ScanMemberList from '@components/scamGram/scanMemberList';
 import findUpTag from '@helpers/dom/findUpTag';
@@ -120,7 +120,7 @@ import pause from '@helpers/schedulers/pause';
 import flatten from '@helpers/array/flatten';
 import {CROSS_FADE_KEYFRAMES, FADE_OUT_KEYFRAMES, getAnimatedOptions} from '@helpers/dom/crossfadeContent';
 import {SearchSuperMediaInputFilter} from '@components/sharedMediaFilters';
-import {getMediaTypeForProfileTab, orderMediaTabsByMain, ProfileTabMediaType} from '@components/sharedMediaProfileTab';
+import {getMediaTypeForProfileTab, orderMediaTabsByMain, orderMediaTabsForPeer, ProfileTabMediaType} from '@components/sharedMediaProfileTab';
 import {supportsSharedMediaScrollDate} from '@components/sharedMediaScrollDate';
 import createSharedMediaScrollDateBadge from '@components/sharedMediaScrollDateBadge';
 import {hotReloadGuard} from '@lib/solidjs/hotReloadGuardProvider';
@@ -173,9 +173,9 @@ export function isCounterDrivenMediaTab(mediaTab: SearchSuperMediaTab) {
 
 type SearchSuperCommittedMediaFilterState = {
   inputFilter: SearchSuperMediaInputFilter,
-  loaded: boolean,
-  nextRate: number,
-  counter: number,
+  loaded: boolean | undefined,
+  nextRate: number | undefined,
+  counter: number | undefined,
   scroll: SearchSuperMediaTab['scroll']
 };
 
@@ -207,9 +207,9 @@ class SearchContextMenu {
   private isSelected: boolean;
   private managers: ReadingManagers;
   private noForwards: boolean;
-  private message: MyMessage;
-  private mediaMessage: MyMessage;
-  private selectedMessages: MyMessage[];
+  private message: MyMessage | undefined;
+  private mediaMessage: MyMessage | undefined;
+  private selectedMessages: MyMessage[] | undefined;
   private copyMediaButton: ButtonMenuItemOptions & {
     verify?: () => boolean | Promise<boolean>
   };
@@ -222,12 +222,11 @@ class SearchContextMenu {
     this.managers = searchSuper.managers;
 
     const onContextMenu: Parameters<typeof attachContextMenuListener>[0]['callback'] = (e) => {
-      if(this.init) {
+      if(!this.element) {
         this.init();
-        this.init = null;
       }
 
-      let item: HTMLElement;
+      let item: HTMLElement | undefined;
       try {
         item = findUpClassName(e.target, 'search-super-item');
       } catch(e) {}
@@ -236,6 +235,7 @@ class SearchContextMenu {
       if(isStory) return;
 
       if(!item) return;
+      const targetItem = item;
 
       // cross-realm-safe `instanceof MouseEvent` (excludes touch, survives the Document PiP window)
       if(!('touches' in e)) e.preventDefault();
@@ -245,42 +245,56 @@ class SearchContextMenu {
       if(!('touches' in e)) e.cancelBubble = true;
 
       const r = async() => {
+        const selection = searchSuper.selection;
+        if(!selection || !targetItem.dataset.peerId || !targetItem.dataset.mid) {
+          return;
+        }
+
         const managers = bindManagersToSession(this.managers);
-        this.target = item;
-        this.peerId = item.dataset.peerId.toPeerId();
-        this.mid = +item.dataset.mid;
-        this.isSelected = searchSuper.selection.isMidSelected(this.peerId, this.mid);
+        this.target = targetItem;
+        this.peerId = targetItem.dataset.peerId.toPeerId();
+        this.mid = +targetItem.dataset.mid;
+        this.isSelected = selection.isMidSelected(this.peerId, this.mid);
         this.message = await managers.appMessagesManager.getMessageByPeer(this.peerId, this.mid);
-        this.mediaMessage = getMessageWithRichMedia(this.message);
-        this.noForwards = searchSuper.selection.isSelecting ?
-          this.searchSuper.selection.selectionForwardBtn.classList.contains('hide') :
-          !(await managers.appMessagesManager.canForward(this.message));
-        this.selectedMessages = searchSuper.selection.isSelecting ?
-          (await searchSuper.selection.getSelectedMessages()).map((message) => getMessageWithRichMedia(message)) :
+        if(searchSuper.selection !== selection) {
+          return;
+        }
+        this.mediaMessage = this.message && getMessageWithRichMedia(this.message);
+        this.noForwards = selection.isSelecting ?
+          !!selection.selectionForwardBtn?.classList.contains('hide') :
+          !(this.message && await managers.appMessagesManager.canForward(this.message));
+        if(searchSuper.selection !== selection) {
+          return;
+        }
+        this.selectedMessages = selection.isSelecting ?
+          (await selection.getSelectedMessages()).map((message) => getMessageWithRichMedia(message)) :
           undefined;
+        if(searchSuper.selection !== selection) {
+          return;
+        }
 
         const f = await Promise.all(this.buttons.map(async(button) => {
           let good: boolean;
 
-          if(this.searchSuper.selection.isSelecting && !button.withSelection) {
+          if(selection.isSelecting && !button.withSelection) {
             good = false;
           } else {
             good = await verifyMenuItem(button);
           }
 
-          button.element.classList.toggle('hide', !good);
+          button.element?.classList.toggle('hide', !good);
           return good;
         }));
 
-        if(!f.some((v) => v)) {
+        if(searchSuper.selection !== selection || !f.some((v) => v)) {
           return;
         }
 
-        item.classList.add('menu-open');
+        targetItem.classList.add('menu-open');
 
         positionMenu(e, this.element);
         contextMenuController.openBtnMenu(this.element, () => {
-          item.classList.remove('menu-open');
+          targetItem.classList.remove('menu-open');
         });
       };
 
@@ -304,25 +318,26 @@ class SearchContextMenu {
       icon: 'forward',
       text: 'Message.Context.Selection.Forward',
       onClick: this.onForwardClick,
-      verify: () => this.searchSuper.selection.isSelecting && !this.noForwards,
+      verify: () => !!this.searchSuper.selection?.isSelecting && !this.noForwards,
       withSelection: true
     }, this.copyMediaButton = {
       icon: 'copy',
       text: 'MediaViewer.Context.Copy',
       onClick: this.onCopyMediaClick,
-      verify: () => !this.searchSuper.selection.isSelecting &&
+      verify: () => !this.searchSuper.selection?.isSelecting &&
+        !!this.mediaMessage &&
         ChatContextMenu.canCopyMedia(this.mediaMessage, undefined, this.noForwards, this.attachTo),
       keepOpen: true
     }, {
       icon: 'download',
       text: 'MediaViewer.Context.Download',
-      onClick: () => ChatContextMenu.onDownloadClick(this.mediaMessage, this.noForwards, this.attachTo),
-      verify: () => !this.searchSuper.selection.isSelecting && ChatContextMenu.canDownload(this.mediaMessage, undefined, this.noForwards, this.attachTo)
+      onClick: () => this.mediaMessage && ChatContextMenu.onDownloadClick(this.mediaMessage, this.noForwards, this.attachTo),
+      verify: () => !this.searchSuper.selection?.isSelecting && !!this.mediaMessage && ChatContextMenu.canDownload(this.mediaMessage, undefined, this.noForwards, this.attachTo)
     }, {
       icon: 'download',
       text: 'Message.Context.Selection.Download',
-      onClick: () => ChatContextMenu.onDownloadClick(this.selectedMessages, this.noForwards, this.attachTo),
-      verify: () => this.searchSuper.selection.isSelecting && ChatContextMenu.canDownload(this.selectedMessages, undefined, this.noForwards, this.attachTo),
+      onClick: () => this.selectedMessages && ChatContextMenu.onDownloadClick(this.selectedMessages, this.noForwards, this.attachTo),
+      verify: () => !!this.searchSuper.selection?.isSelecting && !!this.selectedMessages && ChatContextMenu.canDownload(this.selectedMessages, undefined, this.noForwards, this.attachTo),
       withSelection: true
     }, {
       icon: 'message',
@@ -346,13 +361,13 @@ class SearchContextMenu {
       className: 'danger',
       text: 'Delete',
       onClick: this.onDeleteClick,
-      verify: () => !this.searchSuper.selection.isSelecting && this.managers.appMessagesManager.canDeleteMessage(this.message)
+      verify: () => !this.searchSuper.selection?.isSelecting && !!this.message && this.managers.appMessagesManager.canDeleteMessage(this.message)
     }, {
       icon: 'delete',
       className: 'danger',
       text: 'Message.Context.Selection.Delete',
       onClick: this.onDeleteClick,
-      verify: () => this.searchSuper.selection.isSelecting && this.searchSuper.selection.selectionDeleteBtn && !this.searchSuper.selection.selectionDeleteBtn.classList.contains('hide'),
+      verify: () => !!this.searchSuper.selection?.isSelecting && !!this.searchSuper.selection.selectionDeleteBtn && !this.searchSuper.selection.selectionDeleteBtn.classList.contains('hide'),
       withSelection: true
     }];
 
@@ -377,8 +392,10 @@ class SearchContextMenu {
   };
 
   private onForwardClick = () => {
-    if(this.searchSuper.selection.isSelecting) {
-      simulateClickEvent(this.searchSuper.selection.selectionForwardBtn);
+    if(this.searchSuper.selection?.isSelecting) {
+      if(this.searchSuper.selection.selectionForwardBtn) {
+        simulateClickEvent(this.searchSuper.selection.selectionForwardBtn);
+      }
     } else {
       hotReloadGuard.showForwardPopup({
         [this.peerId]: [this.mid]
@@ -387,16 +404,18 @@ class SearchContextMenu {
   };
 
   private onSelectClick = () => {
-    this.searchSuper.selection.toggleByElement(this.target);
+    this.searchSuper.selection?.toggleByElement(this.target);
   };
 
   private onClearSelectionClick = () => {
-    this.searchSuper.selection.cancelSelection();
+    this.searchSuper.selection?.cancelSelection();
   };
 
   private onDeleteClick = () => {
-    if(this.searchSuper.selection.isSelecting) {
-      simulateClickEvent(this.searchSuper.selection.selectionDeleteBtn);
+    if(this.searchSuper.selection?.isSelecting) {
+      if(this.searchSuper.selection.selectionDeleteBtn) {
+        simulateClickEvent(this.searchSuper.selection.selectionDeleteBtn);
+      }
     } else {
       showDeleteMessagesPopup(
         this.peerId,
@@ -424,12 +443,16 @@ function getTabExtras(tabContainer: HTMLElement) {
 }
 
 function isMediaTabBlank({contentTab, itemsTab}: SearchSuperMediaTab) {
+  if(!itemsTab || !contentTab) {
+    return true;
+  }
+
   if(itemsTab.childElementCount) {
     return false;
   }
 
-  for(let element = itemsTab; element !== contentTab; element = element.parentElement) {
-    if(element.parentElement.childElementCount !== 1) {
+  for(let element: HTMLElement | null = itemsTab; element && element !== contentTab; element = element.parentElement) {
+    if(!element.parentElement || element.parentElement.childElementCount !== 1) {
       return false;
     }
   }
@@ -527,6 +550,8 @@ const GRID_MEDIA_TYPES: Set<SearchSuperMediaType> = new Set([
   'botPreviews'
 ]);
 
+const isMediaTabShown = (mediaTab: SearchSuperMediaTab) => !!mediaTab.menuTab && !mediaTab.menuTab.classList.contains('hide');
+
 export default class AppSearchSuper {
   public tabs: {[t in SearchSuperType]: HTMLDivElement} = {} as any;
 
@@ -536,7 +561,7 @@ export default class AppSearchSuper {
   public nav: HTMLElement;
   public navScrollableContainer: HTMLDivElement;
   public tabsContainer: HTMLElement;
-  private disposeNav: () => void;
+  private disposeNav?: () => void;
   private tabsMenu: HTMLElement;
   private prevTabId = -1;
 
@@ -551,38 +576,42 @@ export default class AppSearchSuper {
   public loadMutex: Promise<any>;
 
   private nextRates: Partial<{[type in SearchSuperMediaType]: number}> = {};
-  private loadPromises: Partial<{[type in SearchSuperMediaType]: Promise<any>}> = {};
+  private loadPromises: Partial<{[type in SearchSuperMediaType]: Promise<any> | null}> = {};
   private loaded: Partial<{[type in SearchSuperMediaType]: boolean}> = {};
   private refiller: ScrollableRefiller<SearchSuperMediaType>;
+  // out of sight under something that takes the profile's place (a bot's widget page): a list that adds no height keeps
+  // its scrollable at the bottom, and its refills would load the whole history
+  private held = false;
   private loadedChats = false;
   private loadChatsPromise: CancellablePromise<void> = deferredPromise<void>();
   private firstLoad = true;
   private tabGhosts: Map<SearchSuperMediaTab, HTMLElement> = new Map();
 
   private log = logger('SEARCH-SUPER');
-  public selectTab: ReturnType<typeof horizontalMenu>;
+  public selectTab?: ReturnType<typeof horizontalMenu>;
 
 
-  private searchGroupMedia: SearchGroup;
+  private searchGroupMedia?: SearchGroup;
 
   public mediaTabsMap: Map<SearchSuperMediaType, SearchSuperMediaTab> = new Map();
 
-  private membersList: SortedUserList;
-  private membersParticipantMap: Map<PeerId, ChatParticipant | ChannelParticipant>;
-  private membersMiddlewareHelper: MiddlewareHelper;
+  private membersList?: SortedUserList;
+  private membersParticipantMap?: Map<PeerId, ChatParticipant | ChannelParticipant>;
+  private membersMiddlewareHelper?: MiddlewareHelper;
 
-  public storiesActions: StoriesContextActions;
-  public storiesSetAlbum: (albumId: number | undefined, skipAnimation?: boolean) => void;
-  private _loadSavedDialogs: (side: 'top' | 'bottom') => Promise<any>;
+  public storiesActions?: StoriesContextActions;
+  public storiesSetAlbum?: (albumId: number | undefined, skipAnimation?: boolean) => void;
+  private _loadSavedDialogs?: (side: 'top' | 'bottom') => Promise<any>;
 
-  private _loadMoreApps: () => Promise<void>;
-  private botPreviews: BotPreviewMedia[];
+  private _loadMoreApps?: () => Promise<void>;
+  private botPreviews?: BotPreviewMedia[];
 
   private skipScroll: boolean;
 
   public mediaTabs: SearchSuperMediaTab[];
   private mediaTabsDefaultOrder: SearchSuperMediaTab[];
-  public mainMediaTabType: ProfileTabMediaType;
+  private mediaTabsPeerOrder?: readonly SearchSuperMediaTab[];
+  public mainMediaTabType?: ProfileTabMediaType;
   public scrollable: Scrollable;
   public searchGroups?: {[group in SearchGroupType]: SearchGroup};
   public asChatList? = false;
@@ -590,24 +619,24 @@ export default class AppSearchSuper {
   public onChangeTab?: (mediaTab: SearchSuperMediaTab) => void;
   public showSender? = false;
   public useMainProfileTab?: boolean;
-  private searchContextMenu: SearchContextMenu;
-  public selection: SearchSelection;
+  private searchContextMenu?: SearchContextMenu;
+  public selection?: SearchSelection;
 
-  public scrollStartCallback: (dimensions: ScrollStartCallbackDimensions) => void;
+  public scrollStartCallback?: (dimensions: ScrollStartCallbackDimensions) => void;
   public scrollOffset: number;
 
   public managers: ReadingManagers;
-  private loadFirstTimePromise: Promise<void>;
+  private loadFirstTimePromise?: Promise<void>;
   private mediaFilterChangeId = 0;
-  private mediaFilterCommittedInputFilter: SearchSuperMediaInputFilter;
-  private mediaFilterCommittedState: SearchSuperCommittedMediaFilterState;
-  private mediaFilterStagingItemsTab: HTMLDivElement;
+  private mediaFilterCommittedInputFilter?: SearchSuperMediaInputFilter;
+  private mediaFilterCommittedState?: SearchSuperCommittedMediaFilterState;
+  private mediaFilterStagingItemsTab?: HTMLDivElement;
   private mediaCountersRefreshId = 0;
   private mediaCountersVersion = 0;
-  private scrollDateBadge: ReturnType<typeof createSharedMediaScrollDateBadge>;
+  private scrollDateBadge?: ReturnType<typeof createSharedMediaScrollDateBadge>;
 
   private listenerSetter: ListenerSetter;
-  private swipeHandler: SwipeHandler;
+  private swipeHandler?: SwipeHandler;
 
   public storiesArchive: boolean;
 
@@ -655,7 +684,7 @@ export default class AppSearchSuper {
     this.searchContextMenu = new SearchContextMenu(this.container, this, this.listenerSetter);
     this.selection = new SearchSelection(this, this.managers, this.listenerSetter);
 
-    let navScrollableContext: ScrollableContextValue;
+    let navScrollableContext: ScrollableContextValue | undefined;
     // the tabs are reordered and hidden by hand later on, so they are rendered once and
     // kept as plain elements — no `For`, nothing reactive to fight with
     const navScrollableContainer = this.navScrollableContainer = createRoot((dispose) => {
@@ -684,11 +713,15 @@ export default class AppSearchSuper {
     this.tabsContainer = document.createElement('div');
     this.tabsContainer.classList.add('search-super-tabs-container', 'tabs-container');
 
-    let unlockScroll: ReturnType<typeof lockTouchScroll>;
+    let unlockScroll: ReturnType<typeof lockTouchScroll> | undefined;
     if(IS_TOUCH_SUPPORTED) {
       this.swipeHandler = handleTabSwipe({
         element: this.tabsContainer,
         onSwipe: (xDiff, yDiff, e) => {
+          if(!this.selectTab) {
+            return;
+          }
+
           xDiff *= -1;
           yDiff *= -1;
           const prevId = this.selectTab.prevId();
@@ -703,7 +736,7 @@ export default class AppSearchSuper {
             return
           }
 
-          let idx: number;
+          let idx: number | undefined;
           if(xDiff > 0) {
             for(let i = prevId + 1; i < children.length; ++i) {
               if(!children[i].classList.contains('hide')) {
@@ -792,7 +825,7 @@ export default class AppSearchSuper {
     );
 
     this.scrollable.onScrolledBottom = () => {
-      if(this.mediaTab.contentTab && this.canLoadMediaTab(this.mediaTab)) {
+      if(!this.held && this.mediaTab.contentTab && this.canLoadMediaTab(this.mediaTab)) {
         this.load(true, undefined, 'bottom');
       }
     };
@@ -834,7 +867,7 @@ export default class AppSearchSuper {
 
         fromMediaTab.scroll = {scrollTop: scrollTop, scrollHeight: this.scrollable.scrollSize};
 
-        if(newMediaTab.scroll === undefined) {
+        if(newMediaTab.scroll === undefined && this.container.parentElement) {
           const rect = this.container.getBoundingClientRect();
           const rect2 = this.container.parentElement.getBoundingClientRect();
           const diff = rect.y - rect2.y;
@@ -847,7 +880,7 @@ export default class AppSearchSuper {
         if(newMediaTab.scroll) {
           const diff = fromMediaTab.scroll.scrollTop - newMediaTab.scroll.scrollTop;
 
-          if(diff) {
+          if(diff && newMediaTab.contentTab) {
             newMediaTab.contentTab.style.transform = `translateY(${diff}px)`;
           }
         }
@@ -858,7 +891,7 @@ export default class AppSearchSuper {
       if(
         fromMediaTab !== newMediaTab &&
         (this.prevTabId !== -1 || !this.firstLoad) &&
-        !newMediaTab.itemsTab.childElementCount
+        !newMediaTab.itemsTab?.childElementCount
       ) {
         if(
           isMediaTabBlank(newMediaTab) &&
@@ -875,7 +908,9 @@ export default class AppSearchSuper {
       this.scrollable.onScroll();
 
       if(this.mediaTab.scroll !== undefined) {
-        this.mediaTab.contentTab.style.transform = '';
+        if(this.mediaTab.contentTab) {
+          this.mediaTab.contentTab.style.transform = '';
+        }
         this.scrollable.scrollPosition = this.mediaTab.scroll.scrollTop;
       }
 
@@ -887,12 +922,12 @@ export default class AppSearchSuper {
       this.onTransitionEnd();
     }, undefined, navScrollableContext, this.listenerSetter);
 
-    let hoveredMediaTab: SearchSuperMediaTab, hoverTimeout: number;
-    const getMenuMediaTab = (target: EventTarget) => {
-      const menuTab = findUpAsChild(target as HTMLElement, this.tabsMenu);
-      return menuTab && this.mediaTabs.find((mediaTab) => mediaTab.menuTab === menuTab);
+    let hoveredMediaTab: SearchSuperMediaTab | undefined, hoverTimeout: number | undefined;
+    const getMenuMediaTab = (target: EventTarget | null) => {
+      const menuTab = findUpAsChild(target as HTMLElement | null, this.tabsMenu);
+      return menuTab ? this.mediaTabs.find((mediaTab) => mediaTab.menuTab === menuTab) : undefined;
     };
-    const setHoveredMediaTab = (mediaTab: SearchSuperMediaTab) => {
+    const setHoveredMediaTab = (mediaTab: SearchSuperMediaTab | undefined) => {
       if(hoveredMediaTab === mediaTab) {
         return;
       }
@@ -918,7 +953,7 @@ export default class AppSearchSuper {
     this.listenerSetter.addCleanup(() => clearTimeout(hoverTimeout));
 
     attachClickEvent(this.tabsContainer, (e) => {
-      if(this.selection.isSelecting) {
+      if(this.selection?.isSelecting) {
         const item = findUpClassName(e.target, 'search-super-item');
         this.selection.cancelElementClick(e, item, cancelClickOrNextIfNotClick);
         this.selection.toggleByElement(item);
@@ -927,7 +962,7 @@ export default class AppSearchSuper {
 
     // * a media still behind its spoiler (a sensitive one's included) is revealed by the click, not opened
     const revealMediaSpoiler = (target: HTMLElement, e: MouseEvent) => {
-      const mediaSpoiler: HTMLElement = target.querySelector('.' + MEDIA_SPOILER_CLASS);
+      const mediaSpoiler = target.querySelector<HTMLElement>('.' + MEDIA_SPOILER_CLASS);
       if(mediaSpoiler) {
         onMediaSpoilerClick({
           event: e,
@@ -942,7 +977,7 @@ export default class AppSearchSuper {
       const target = findUpClassName(e.target as HTMLDivElement, className);
       if(!target) return;
 
-      const mid = +target.dataset.mid;
+      const mid = +(target.dataset.mid || 0);
       if(!mid) {
         this.log.warn('no messageId by click on target:', target);
         return;
@@ -952,9 +987,13 @@ export default class AppSearchSuper {
         return;
       }
 
+      if(!target.dataset.peerId) {
+        return;
+      }
+
       const peerId = target.dataset.peerId.toPeerId();
       const message = await this.getItemMessage(target);
-      if(!target.isConnected) {
+      if(!target.isConnected || !message) {
         return;
       }
 
@@ -962,7 +1001,11 @@ export default class AppSearchSuper {
 
       const targets = (Array.from(this.tabs[inputFilter].querySelectorAll('.' + targetClassName)) as HTMLElement[]).map((el) => {
         const containerEl = findUpClassName(el, className);
-        if(skipSensitive && hasSensitiveSpoiler(containerEl)) {
+        if(
+          !containerEl?.dataset.mid ||
+          !containerEl.dataset.peerId ||
+          (skipSensitive && hasSensitiveSpoiler(containerEl))
+        ) {
           return;
         }
 
@@ -971,13 +1014,16 @@ export default class AppSearchSuper {
           mid: +containerEl.dataset.mid,
           peerId: containerEl.dataset.peerId.toPeerId()
         };
-      }).filter(Boolean);
+      }).filter((item): item is NonNullable<typeof item> => Boolean(item));
 
       const idx = targets.findIndex((item) => item.mid === mid && item.peerId === peerId);
+      if(idx === -1) {
+        return;
+      }
 
       const mediaTab = this.mediaTabs.find((mediaTab) => mediaTab.inputFilter === inputFilter);
       new hotReloadGuard.AppMediaViewer()
-      .setSearchContext(this.copySearchContext(inputFilter, this.nextRates[mediaTab.type], skipSensitive))
+      .setSearchContext(this.copySearchContext(inputFilter, mediaTab && this.nextRates[mediaTab.type], skipSensitive))
       .openMedia({
         message,
         target: targets[idx].element,
@@ -998,7 +1044,7 @@ export default class AppSearchSuper {
       attachClickEvent(
         mediaTab.itemsTab,
         (e) => {
-          if(isStaging()) return;
+          if(isStaging() || !mediaTab.inputFilter) return;
           return onMediaClick('grid-item', 'grid-item', mediaTab.inputFilter, e);
         },
         {listenerSetter: this.listenerSetter}
@@ -1011,12 +1057,15 @@ export default class AppSearchSuper {
           const element = findUpClassName(target, 'grid-item');
           return element && !hasMediaSpoiler(element) ? element : undefined;
         },
-        getSource: async(element) => getMessageMediaPeekSource(await this.getItemMessage(element), undefined, true)
+        getSource: async(element) => {
+          const message = await this.getItemMessage(element);
+          return message && getMessageMediaPeekSource(message, undefined, true);
+        }
       });
     });
 
     const botPreviewsTab = this.mediaTabsMap.get('botPreviews');
-    botPreviewsTab && attachClickEvent(
+    botPreviewsTab?.itemsTab && attachClickEvent(
       botPreviewsTab.itemsTab,
       (e) => {
         const element = findUpClassName(e.target, 'grid-item');
@@ -1059,23 +1108,27 @@ export default class AppSearchSuper {
   };
 
   public getFirstVisibleMediaTab() {
-    return this.mediaTabs.find((mediaTab) => !mediaTab.menuTab.classList.contains('hide'));
+    return this.mediaTabs.find(isMediaTabShown);
+  }
+
+  /**
+   * The tab a profile opens on: the main one, else the first shown in the order as it was before a channel's Gifts went
+   * after Files — a channel with gifts opens on them, as on Android
+   */
+  public getDefaultMediaTab() {
+    return orderMediaTabsByMain(this.mediaTabsDefaultOrder, this.mainMediaTabType, isMediaTabShown).find(isMediaTabShown);
   }
 
   public setMainMediaTab(type?: ProfileTabMediaType) {
     this.mainMediaTabType = type;
-    const ordered = orderMediaTabsByMain(
-      this.mediaTabsDefaultOrder,
-      type,
-      (mediaTab) => !mediaTab.menuTab.classList.contains('hide')
-    );
+    const ordered = orderMediaTabsByMain(this.mediaTabsPeerOrder ?? this.mediaTabsDefaultOrder, type, isMediaTabShown);
     if(ordered.every((mediaTab, index) => this.mediaTabs[index] === mediaTab)) {
       return;
     }
 
     this.mediaTabs.splice(0, this.mediaTabs.length, ...ordered);
-    this.nav.append(...ordered.map((mediaTab) => mediaTab.menuTab));
-    this.tabsContainer.append(...ordered.map((mediaTab) => mediaTab.contentTab.parentElement));
+    this.nav.append(...ordered.map((mediaTab) => mediaTab.menuTab).filter((el): el is HTMLElement => Boolean(el)));
+    this.tabsContainer.append(...ordered.map((mediaTab) => mediaTab.contentTab?.parentElement).filter((el): el is HTMLElement => Boolean(el)));
 
     if(this.prevTabId !== -1) {
       this.prevTabId = this.mediaTabs.indexOf(this.mediaTab);
@@ -1112,7 +1165,7 @@ export default class AppSearchSuper {
   }
 
   private setMediaTabHidden(mediaTab: SearchSuperMediaTab, hide: boolean) {
-    if(mediaTab.menuTab.classList.contains('hide') === hide) {
+    if(!mediaTab.menuTab || mediaTab.menuTab.classList.contains('hide') === hide) {
       return;
     }
 
@@ -1125,7 +1178,7 @@ export default class AppSearchSuper {
     } else {
       // * there was nothing to select when every tab was empty; opened by nobody's hand, it leaves the profile
       // * where it was scrolled, as the first tab does (`loadFirstTime`)
-      needChangeActive = !this.mediaTabs.some((tab) => tab.menuTab.classList.contains('active'));
+      needChangeActive = !this.mediaTabs.some((tab) => tab.menuTab?.classList.contains('active'));
       if(needChangeActive) {
         this.skipScroll = true;
       }
@@ -1136,7 +1189,7 @@ export default class AppSearchSuper {
     if(
       needChangeActive &&
       this.mediaTab &&
-      !this.mediaTab.menuTab.classList.contains('hide') &&
+      isMediaTabShown(this.mediaTab) &&
       this.canLoadMediaTab(this.mediaTab)
     ) {
       this.load(true);
@@ -1149,7 +1202,9 @@ export default class AppSearchSuper {
     }
 
     mediaTab.name = name;
-    mediaTab.menuTabName.replaceWith(mediaTab.menuTabName = i18n(name));
+    const menuTabName = i18n(name);
+    mediaTab.menuTabName?.replaceWith(menuTabName);
+    mediaTab.menuTabName = menuTabName;
   }
 
   private setMediaCounters(counters: Partial<SearchSuperMediaCounters>) {
@@ -1168,7 +1223,7 @@ export default class AppSearchSuper {
     const deleted = new Set(mids);
     const selector = `[data-peer-id="${peerId}"][data-mid]`;
     const rows = [...Object.values(this.tabs), this.searchGroupMedia?.list].flatMap((list) => {
-      return list ? [...list.querySelectorAll<HTMLElement>(selector)].filter((row) => deleted.has(+row.dataset.mid)) : [];
+      return list ? [...list.querySelectorAll<HTMLElement>(selector)].filter((row) => row.dataset.mid !== undefined && deleted.has(+row.dataset.mid)) : [];
     });
     if(!rows.length) {
       return;
@@ -1279,7 +1334,7 @@ export default class AppSearchSuper {
 
     mediaTab.scroll = undefined;
 
-    let loadResult: Awaited<ReturnType<AppSearchSuper['load']>>;
+    let loadResult: Awaited<ReturnType<AppSearchSuper['load']>> = undefined;
     try {
       loadResult = await this.load(true);
     } catch(err) {
@@ -1310,10 +1365,12 @@ export default class AppSearchSuper {
       this.mediaFilterCommittedInputFilter = inputFilter;
       this.mediaFilterCommittedState = undefined;
 
-      const parent = mediaTab.contentTab.parentElement;
-      getTabExtras(parent).forEach((element) => element.remove());
-      if(!itemsTab.childElementCount) {
-        parent.append(this.createNothingFoundElement());
+      const parent = mediaTab.contentTab?.parentElement;
+      if(parent) {
+        getTabExtras(parent).forEach((element) => element.remove());
+        if(!itemsTab.childElementCount) {
+          parent.append(this.createNothingFoundElement());
+        }
       }
 
       if(this.mediaTab === mediaTab) {
@@ -1333,7 +1390,7 @@ export default class AppSearchSuper {
     }
 
     const pendingInputFilter = mediaTab.inputFilter;
-    if(pendingInputFilter !== state.inputFilter && this.tabs[pendingInputFilter] !== itemsTab) {
+    if(pendingInputFilter && pendingInputFilter !== state.inputFilter && this.tabs[pendingInputFilter] !== itemsTab) {
       delete this.tabs[pendingInputFilter];
     }
 
@@ -1377,11 +1434,8 @@ export default class AppSearchSuper {
     const isSaved = mediaTab.type === 'saved';
     const query = this.searchContext.query;
 
-    let peerId = message.peerId;
-    if(isSaved) {
-      peerId = message.fromId;
-    }
-    peerId = await this.managers.appPeersManager.getPeerMigratedTo(peerId) || peerId;
+    let peerId: PeerId = (isSaved ? message.fromId : message.peerId) ?? NULL_PEER_ID;
+    peerId = (peerId && await this.managers.appPeersManager.getPeerMigratedTo(peerId)) || peerId;
     if(!middleware()) {
       return;
     }
@@ -1399,7 +1453,7 @@ export default class AppSearchSuper {
       withStories: true,
       meAsSaved: !isSaved,
       autonomous: isSaved,
-      fromName: !peerId ? getFwdFromName(message.fwd_from) : undefined
+      fromName: !peerId && message.fwd_from ? getFwdFromName(message.fwd_from) : undefined
     });
     const setLastMessagePromise = hotReloadGuard.appDialogsManager.setLastMessageN({
       dialog: {
@@ -1419,17 +1473,26 @@ export default class AppSearchSuper {
   }
 
   private getItemMessage(item: HTMLElement) {
+    if(!item.dataset.peerId || !item.dataset.mid) {
+      return Promise.resolve(undefined);
+    }
+
     return this.managers.appMessagesManager.getMessageByPeer(item.dataset.peerId.toPeerId(), +item.dataset.mid);
   }
 
   private async processPhotoVideoFilter({message, promises, middleware}: ProcessSearchSuperResult) {
+    const media = getMediaFromMessageOrRich(message);
+    if(!media) {
+      return;
+    }
+
     const sensitive = isMessageOrPeerSensitive(message);
     const element = await this.wrapGridMedia({
-      media: getMediaFromMessageOrRich(message),
+      media,
       message,
       middleware,
       promises,
-      spoiler: !!(getMessageMediaOrRich(message) as MessageMedia.messageMediaPhoto).pFlags.spoiler,
+      spoiler: !!(getMessageMediaOrRich(message) as MessageMedia.messageMediaPhoto)?.pFlags.spoiler,
       sensitive
     });
 
@@ -1447,7 +1510,7 @@ export default class AppSearchSuper {
     const div = document.createElement('div');
     div.classList.add('grid-item');
 
-    let wrapped: Awaited<ReturnType<typeof wrapPhoto>>;
+    let wrapped: Awaited<ReturnType<typeof wrapPhoto>> | undefined;
     const size = choosePhotoSize(media, 200, 200);
     if(media._ !== 'photo') {
       wrapped = (await wrapVideo({
@@ -1489,20 +1552,24 @@ export default class AppSearchSuper {
         multiply: 0.3
       });
 
-      div.append(mediaSpoiler);
+      if(mediaSpoiler) {
+        div.append(mediaSpoiler);
+      }
     }
 
     // * after the spoiler: a reveal button in it is the control till the spoiler goes
     makeGridMediaAccessible(div, media);
 
-    [
-      wrapped.images.thumb,
-      wrapped.images.full
-    ].filter(Boolean).forEach((image) => {
-      image.classList.add('grid-item-media');
-    });
+    if(wrapped) {
+      [
+        wrapped.images.thumb,
+        wrapped.images.full
+      ].forEach((image) => {
+        image?.classList.add('grid-item-media');
+      });
 
-    promises.push(wrapped.loadPromises.thumb);
+      promises.push(wrapped.loadPromises.thumb);
+    }
 
     return div;
   }
@@ -1534,12 +1601,15 @@ export default class AppSearchSuper {
 
   private async processUrlFilter({message, promises, middleware}: ProcessSearchSuperResult) {
     const preview = (message.media as MessageMedia.messageMediaWebPage)?.webpage ? message.media as MessageMedia.messageMediaWebPage : undefined;
-    let webPage = preview?.webpage as WebPage.webPage | WebPage.webPageEmpty;
+    let webPage = preview?.webpage as WebPage.webPage | WebPage.webPageEmpty | undefined;
     let isTextLinkMasked = false;
 
     if(!webPage) {
-      const entity = message.totalEntities ? message.totalEntities.find((e: any) => e._ === 'messageEntityUrl' || e._ === 'messageEntityTextUrl') : null;
-      let url: string, display_url: string, sliced: string;
+      const entity = message.totalEntities?.find(
+        (e): e is MessageEntity.messageEntityUrl | MessageEntity.messageEntityTextUrl =>
+          e._ === 'messageEntityUrl' || e._ === 'messageEntityTextUrl'
+      );
+      let url = '', display_url: string, sliced = '';
 
       if(!entity) {
         const match = matchUrl(message.message);
@@ -1593,7 +1663,6 @@ export default class AppSearchSuper {
     if(webPage.photo) {
       const res = wrapPhoto({
         container: previewDiv,
-        message: null,
         photo: webPage.photo as Photo.photo,
         boxWidth: 0,
         boxHeight: 0,
@@ -1647,7 +1716,7 @@ export default class AppSearchSuper {
       media: previewDiv,
       link: aIsAnchor ? {
         href: a.href,
-        onClick: a.getAttribute('onclick'),
+        onClick: a.getAttribute('onclick') || undefined,
         masked: !a.hasAttribute('onclick') && (preview ? isWebPageUrlMasked(preview, a.href) : isTextLinkMasked && !isMaskedUrlTrusted(a.href)),
         targetBlank: a.target === '_blank'
       } : undefined,
@@ -1661,39 +1730,42 @@ export default class AppSearchSuper {
 
   public async performSearchResult({messages, mediaTab, append = true}: PerformSearchResultArgs) {
     const elemsToAppend: {element: HTMLElement, message: any}[] = [];
-    const sharedMediaDiv: HTMLElement = mediaTab.contentTab;
+    const sharedMediaDiv = mediaTab.contentTab;
     const promises: Promise<any>[] = [];
     const middleware = this.middleware.get();
     const isSaved = mediaTab.type === 'saved';
-    let inputFilter = mediaTab.inputFilter;
+    const initialInputFilter = mediaTab.inputFilter;
+    if(!sharedMediaDiv || !initialInputFilter) {
+      return 0;
+    }
 
     await getHeavyAnimationPromise();
     if(!middleware()) {
       return 0;
     }
 
-    let searchGroup: SearchGroup;
-    if(inputFilter === 'inputMessagesFilterPhotoVideo' && !!this.searchContext.query.trim()) {
+    let inputFilter: SearchSuperType = initialInputFilter;
+    let searchGroup: SearchGroup | undefined;
+    if(inputFilter === 'inputMessagesFilterPhotoVideo' && !!this.searchContext.query?.trim()) {
       inputFilter = 'inputMessagesFilterEmpty';
       searchGroup = this.searchGroupMedia ??= createSearchGroup({type: 'messages', middleware});
       if(searchGroup.container.parentElement !== sharedMediaDiv) {
         sharedMediaDiv.append(searchGroup.container);
       }
     } else if(inputFilter === 'inputMessagesFilterEmpty' && !isSaved) {
-      searchGroup = this.searchGroups.messages;
+      searchGroup = this.searchGroups?.messages;
     }
 
-    const options: ProcessSearchSuperResult = {
+    const baseOptions = {
       elemsToAppend,
       inputFilter,
-      message: undefined,
       middleware,
       promises,
       searchGroup,
       mediaTab
     };
 
-    let processCallback: (options: ProcessSearchSuperResult) => any;
+    let processCallback: ((options: ProcessSearchSuperResult) => any) | undefined;
 
     switch(inputFilter) {
       case 'inputMessagesFilterEmpty': {
@@ -1727,19 +1799,22 @@ export default class AppSearchSuper {
     }
 
     if(processCallback) {
-      processCallback = processCallback.bind(this);
+      const boundCallback = processCallback.bind(this);
 
       type K = {element: HTMLElement, message: Message.message | Message.messageService};
-      const results: (Promise<K> | K)[] = messages.map(async(message) => {
+      const results: (Promise<K | undefined> | K | undefined)[] = messages.map(async(message) => {
+        const options: ProcessSearchSuperResult = {
+          ...baseOptions,
+          message: message as Message.message
+        };
         try {
-          options.message = message as Message.message;
-          return await processCallback(options);
+          return await boundCallback(options);
         } catch(err) {
           this.log.error('error rendering filter', inputFilter, options, message, err);
         }
       });
 
-      const awaited = (await Promise.all(results)).filter(Boolean);
+      const awaited = (await Promise.all(results)).filter((item): item is K => Boolean(item));
       elemsToAppend.push(...awaited);
     }
 
@@ -1771,7 +1846,7 @@ export default class AppSearchSuper {
         !searchGroup?.isDrafting &&
         !this.tabGhosts.has(mediaTab) &&
         this.canAnimateResults(mediaTab);
-      const fadeInOptions = fadeIn && getAnimatedOptions(getSearchTransitionDuration());
+      const fadeInOptions = fadeIn ? getAnimatedOptions(getSearchTransitionDuration()) : undefined;
       elemsToAppend.forEach((details) => {
         const {element, message} = details;
         if(!message) {
@@ -1787,7 +1862,7 @@ export default class AppSearchSuper {
         }
 
         container[method](element);
-        if(fadeIn) {
+        if(fadeInOptions) {
           element.animate(CROSS_FADE_KEYFRAMES, fadeInOptions);
         }
 
@@ -1805,7 +1880,7 @@ export default class AppSearchSuper {
           hotReloadGuard.appDialogsManager.setListClickListener({
             list: chatlist,
             onFound: (el) => {
-              if(this.selection.isSelecting) {
+              if(this.selection?.isSelecting) {
                 return false;
               }
             },
@@ -1844,16 +1919,25 @@ export default class AppSearchSuper {
     }
 
     const parent = contentTab.parentElement;
+    if(!parent) {
+      return;
+    }
+
     getTabExtras(parent).forEach((child) => {
       child.remove();
     });
 
-    if(!length && !mediaTab.itemsTab.childElementCount) {
+    if(!length && !mediaTab.itemsTab?.childElementCount) {
       parent.append(this.createNothingFoundElement());
     }
   }
 
   private loadChats() {
+    const searchGroups = this.searchGroups;
+    if(!searchGroups) {
+      return Promise.resolve();
+    }
+
     const renderedPeerIds: Set<PeerId> = new Set();
     const middleware = this.middleware.get();
 
@@ -1884,14 +1968,14 @@ export default class AppSearchSuper {
             username = '@' + username;
           }
 
-          let usernameElement: HTMLElement;
+          let usernameElement: HTMLElement | undefined;
           if(username) {
             usernameElement = document.createElement('span');
             usernameElement.dir = 'ltr';
             usernameElement.textContent = username;
           }
 
-          const toJoin: (Node | string)[] = [
+          const toJoin: (Node | string | undefined)[] = [
             usernameElement
           ];
 
@@ -1899,7 +1983,15 @@ export default class AppSearchSuper {
             toJoin.push(await getChatMembersString(peerId.toChatId()));
           }
 
-          dom.lastMessageSpan.append(...join(toJoin.filter(Boolean), false));
+          const joined = join(toJoin.filter((item): item is Node | string => Boolean(item)), false);
+          if(usernameElement && joined.length > 1) {
+            const rest = document.createElement('span');
+            rest.append(...joined.splice(1));
+            joined.push(rest);
+            dom.lastMessageSpan.classList.add('search-group-username-line');
+          }
+
+          dom.lastMessageSpan.append(...joined);
         }
       }
 
@@ -1944,7 +2036,7 @@ export default class AppSearchSuper {
         .then(onLoad)
         .then((peerIds) => {
           if(peerIds) {
-            return setResults(peerIds, this.searchGroups.contacts);
+            return setResults(peerIds, searchGroups.contacts);
           }
         });
       }
@@ -1954,7 +2046,7 @@ export default class AppSearchSuper {
         .then(onLoad)
         .then((contacts) => {
           if(contacts) {
-            return setResults(contacts, this.searchGroups.contacts);
+            return setResults(contacts, searchGroups.contacts);
           }
         }),
 
@@ -1968,10 +2060,10 @@ export default class AppSearchSuper {
             const loadPromises: Promise<any>[] = [];
             const {dom} = hotReloadGuard.appDialogsManager.addDialogNew({
               peerId: peer.peer,
-              container: this.searchGroups.globalContacts.list,
+              container: searchGroups.globalContacts.list,
               append: false,
               avatarSize: 'abitbigger',
-              autonomous: this.searchGroups.globalContacts.autonomous,
+              autonomous: searchGroups.globalContacts.autonomous,
               wrapOptions: {
                 middleware
               },
@@ -2018,14 +2110,14 @@ export default class AppSearchSuper {
         .then((contacts) => {
           if(contacts) {
             const promises = [
-              setResults(contacts.my_results, this.searchGroups.contacts),
-              setResults(contacts.results, this.searchGroups.globalContacts)
+              setResults(contacts.my_results, searchGroups.contacts),
+              setResults(contacts.results, searchGroups.globalContacts)
             ];
 
-            this.searchGroups.globalContacts.container.classList.add('is-short');
+            searchGroups.globalContacts.container.classList.add('is-short');
 
-            if(this.searchGroups.globalContacts.list.childElementCount > 3) {
-              this.searchGroups.globalContacts.needShowMoreButton('is-short');
+            if(searchGroups.globalContacts.list.childElementCount > 3) {
+              searchGroups.globalContacts.needShowMoreButton('is-short');
             }
 
             return Promise.all(promises);
@@ -2036,7 +2128,10 @@ export default class AppSearchSuper {
         .then(onLoad)
         .then((value) => {
           if(value) {
-            return setResults(value.dialogs.map((d) => d.peerId), this.searchGroups.contacts);
+            return setResults(
+              value.dialogs.map((d) => d.peerId).filter((peerId): peerId is PeerId => peerId !== undefined),
+              searchGroups.contacts
+            );
           }
         })
       ]);
@@ -2047,7 +2142,7 @@ export default class AppSearchSuper {
           return;
         }
 
-        this.searchGroups.recent.list.replaceChildren();
+        searchGroups.recent.list.replaceChildren();
 
         const promises: Promise<any>[] = [];
         createRoot((dispose) => {
@@ -2088,15 +2183,15 @@ export default class AppSearchSuper {
           // * shown on while the next query is held, but no more its own: `list` is that query's draft by then
           createEffect(() => {
             if(!middleware()) return;
-            this.searchGroups.recent.list.replaceChildren(...(elements.toArray() as HTMLElement[]));
+            searchGroups.recent.list.replaceChildren(...(elements.toArray() as HTMLElement[]));
           });
 
           createEffect(() => {
             if(!middleware()) return;
             if(!appState.recentSearch.length) {
-              this.searchGroups.recent.clear();
+              searchGroups.recent.clear();
             } else if(setActive) {
-              this.searchGroups.recent.setActive();
+              searchGroups.recent.setActive();
             }
           });
         });
@@ -2108,7 +2203,7 @@ export default class AppSearchSuper {
         createTopPeersList({
           middleware,
           onFound: close,
-          group: this.searchGroups.people,
+          group: searchGroups.people,
           modifyPeers: (peers) => {
             peers = peers.slice(0, 15);
             const idx = peers.findIndex((peer) => peer.id === rootScope.myId);
@@ -2144,14 +2239,11 @@ export default class AppSearchSuper {
       }
 
       if(!isCurrent()) return;
-      let membersList = this.membersList,
-        membersParticipantMap = this.membersParticipantMap,
-        membersMiddlewareHelper = this.membersMiddlewareHelper;
-      if(!membersList) {
-        membersParticipantMap = this.membersParticipantMap = new Map();
-        membersMiddlewareHelper = this.membersMiddlewareHelper = getMiddleware();
+      if(!this.membersList || !this.membersParticipantMap || !this.membersMiddlewareHelper) {
+        const membersParticipantMap = this.membersParticipantMap = new Map();
+        const membersMiddlewareHelper = this.membersMiddlewareHelper = getMiddleware();
         const MemberList = chatId ? ScanMemberList : SortedUserList;
-        membersList = this.membersList = new MemberList({
+        const membersList = this.membersList = new MemberList({
           lazyLoadQueue: this.lazyLoadQueue,
           rippleEnabled: false,
           managers,
@@ -2163,7 +2255,7 @@ export default class AppSearchSuper {
           }
 
           const li = findUpTag(e.target, DIALOG_LIST_ELEMENT_TAG);
-          if(!li) {
+          if(!li?.dataset.peerId) {
             return;
           }
 
@@ -2183,7 +2275,7 @@ export default class AppSearchSuper {
             hotReloadGuard.appImManager.setInnerPeer({peerId});
           });
         });
-        mediaTab.itemsTab.append(membersList.list);
+        mediaTab.itemsTab?.append(membersList.list);
         this.afterPerforming(1, mediaTab);
 
         if(chatId) {
@@ -2194,7 +2286,7 @@ export default class AppSearchSuper {
           createParticipantContextMenu({
             chatId,
             listenTo: membersList.list,
-            participants: this.membersParticipantMap,
+            participants: membersParticipantMap,
             slider: this.slider,
             middleware
           });
@@ -2203,12 +2295,18 @@ export default class AppSearchSuper {
             membersList.ranks.delete(peerId);
             membersList.delete(peerId);
             membersParticipantMap.delete(peerId);
-            this.setCounter(mediaTab.type, this.counters[mediaTab.type] - 1);
+            const current = this.counters[mediaTab.type];
+            if(current !== undefined) {
+              this.setCounter(mediaTab.type, Math.max(0, current - 1));
+            }
           };
 
           const renderParticipant = (participant: ChannelParticipant | ChatParticipant) => {
             renderParticipants([participant]);
-            this.setCounter(mediaTab.type, this.counters[mediaTab.type] + 1);
+            const current = this.counters[mediaTab.type];
+            if(current !== undefined) {
+              this.setCounter(mediaTab.type, current + 1);
+            }
           };
 
           const getTagRights = () => {
@@ -2291,22 +2389,25 @@ export default class AppSearchSuper {
         }
       }
 
-      const chat = chatId && apiManagerProxy.getChat(chatId);
-      const peerIds: {
+      const membersList = this.membersList;
+      const membersParticipantMap = this.membersParticipantMap;
+      const chat = chatId ? apiManagerProxy.getChat(chatId) : undefined;
+      type MemberPeerEntry = {
         peerId: PeerId,
-        rank: SortedUserListRank,
+        rank: SortedUserListRank | undefined,
         participant: typeof participants[0]
-      }[] = participants.map((participant) => {
+      };
+      const peerIds: MemberPeerEntry[] = participants.map((participant) => {
         const peerId = userId ? (participant as Chat.chat).id.toPeerId(true) : getParticipantPeerId(participant as ChannelParticipant);
         if(chatId ? peerId.isAnyChat() : peerId.isUser()) {
           return;
         }
 
-        let rank: SortedUserListRank;
+        let rank: SortedUserListRank | undefined;
         if(chatId) {
           const _participant = participant as ChannelParticipant;
           const role = getMemberTagRole(_participant);
-          const editable = canEditMemberTag(chat, peerId, rootScope.myId, _participant);
+          const editable = !!chat && canEditMemberTag(chat, peerId, rootScope.myId, _participant);
           rank = {rank: getParticipantRank(_participant), role, editable};
           if(rank.rank === undefined && !(editable && peerId === rootScope.myId && role === 'member')) {
             rank = undefined;
@@ -2318,7 +2419,7 @@ export default class AppSearchSuper {
           rank,
           participant
         };
-      }).filter(Boolean);
+      }).filter((item): item is MemberPeerEntry => Boolean(item));
 
       const filtered = await filterAsync(peerIds, async({peerId}) => {
         const peer: User | Chat = await this.managers.appPeersManager.getPeer(peerId);
@@ -2334,7 +2435,9 @@ export default class AppSearchSuper {
       });
 
       if(!isCurrent()) return;
-      for(const {peerId, rank, participant} of filtered) {
+      for(const item of filtered) {
+        if(!item) continue;
+        const {peerId, rank, participant} = item;
         if(rank) {
           membersList.ranks.set(peerId, rank);
         } else {
@@ -2371,6 +2474,8 @@ export default class AppSearchSuper {
 
         return renderParticipants(messagesChats.chats);
       });
+    } else if(!chatId) {
+      return;
     } else if(await managers.appChatsManager.isChannel(chatId)) {
       const LOAD_COUNT = !this.membersList ? 50 : 200;
       promise = managers.appProfileManager.getChannelParticipants({
@@ -2439,7 +2544,7 @@ export default class AppSearchSuper {
         selectionMount: this.navScrollableContainer,
         onReady: () => {
           promise.resolve();
-          mediaTab.contentTab.append(getFirstChild(storiesList, v => v instanceof Element) as Element);
+          mediaTab.contentTab?.append(getFirstChild(storiesList, v => v instanceof Element) as Element);
           this.afterPerforming(1, mediaTab);
         },
         onLoad: (loaded: boolean) => {
@@ -2516,7 +2621,7 @@ export default class AppSearchSuper {
 
     // * the rows on screen live until the next list takes their place: a premium toggle leaves them
     // * there while it loads, and rows torn down before that lose their layout in view
-    let paywall: HTMLElement, wasPremium: boolean, shownRowsHelper: MiddlewareHelper;
+    let paywall: HTMLElement | undefined, wasPremium: boolean | undefined, shownRowsHelper: MiddlewareHelper | undefined;
     const onPremium = async(isPremium: boolean) => {
       if(wasPremium === isPremium) {
         return;
@@ -2539,7 +2644,7 @@ export default class AppSearchSuper {
         return;
       }
 
-      mediaTab.itemsTab.replaceChildren(chatlist);
+      mediaTab.itemsTab?.replaceChildren(chatlist);
       shownRowsHelper?.destroy();
       shownRowsHelper = rowsHelper;
       this.afterPerforming(1, mediaTab);
@@ -2548,7 +2653,7 @@ export default class AppSearchSuper {
 
       if(!isPremium && !isPremiumFeaturesHidden && count > peers.length) {
         paywall ||= createPaywall(premiumLimit);
-        mediaTab.itemsTab.append(paywall);
+        mediaTab.itemsTab?.append(paywall);
       }
     };
 
@@ -2587,7 +2692,7 @@ export default class AppSearchSuper {
     if(!middleware()) return;
 
     this.botPreviews = previews;
-    mediaTab.itemsTab.replaceChildren(...elements);
+    mediaTab.itemsTab?.replaceChildren(...elements);
     this.loaded[mediaTab.type] = true;
     this.setCounter(mediaTab.type, previews.length);
     this.afterPerforming(previews.length, mediaTab);
@@ -2598,7 +2703,12 @@ export default class AppSearchSuper {
     const middleware = this.middleware.get();
     const {peerId} = this.searchContext;
     const previews = this.botPreviews;
-    const children = Array.from(element.parentElement.children) as HTMLElement[];
+    const parent = element.parentElement;
+    if(!parent) {
+      return;
+    }
+
+    const children = Array.from(parent.children) as HTMLElement[];
     if(!previews?.[children.indexOf(element)]) {
       return;
     }
@@ -2671,12 +2781,14 @@ export default class AppSearchSuper {
       if(!middleware()) return;
       const count = await getCount();
       if(!middleware()) return;
-      this.setCounter(mediaTab.type, count);
+      if(count !== null) {
+        this.setCounter(mediaTab.type, count);
+      }
     };
 
     onAnyUpdate();
 
-    mediaTab.itemsTab.append(list);
+    mediaTab.itemsTab?.append(list);
     this.afterPerforming(1, mediaTab);
 
     const loadSavedDialogs = this._loadSavedDialogs = () => Promise.resolve(xd.onChatsScroll());
@@ -2713,7 +2825,7 @@ export default class AppSearchSuper {
 
       if('participants_count' in peer) {
         dom.lastMessageSpan.append(await getChatMembersString(peerId.toChatId()));
-      } else if('bot_active_users' in peer) {
+      } else if('bot_active_users' in peer && peer.bot_active_users !== undefined) {
         dom.lastMessageSpan.append(i18n('BotUsers', [numberThousandSplitter(peer.bot_active_users)]));
       } else if(username) {
         dom.lastMessageSpan.append('@' + username);
@@ -2748,7 +2860,7 @@ export default class AppSearchSuper {
       return false;
     }
 
-    mediaTab.itemsTab.append(...rendering.filter((_, idx) => isRendered[idx]).map(([group]) => group.container));
+    mediaTab.itemsTab?.append(...rendering.filter((_, idx) => isRendered[idx]).map(([group]) => group.container));
     return true;
   }
 
@@ -2757,7 +2869,7 @@ export default class AppSearchSuper {
     if(this.searchContext.query) {
       const group = createSearchGroup({name: 'Channels', type: 'channels', middleware});
       group.setActive();
-      group.nameEl.style.display = 'none';
+      if(group.nameEl) group.nameEl.style.display = 'none';
 
       // * the server returns channels only; the check below stays as a guard
       const SEARCH_LIMIT = 200;
@@ -2765,13 +2877,13 @@ export default class AppSearchSuper {
       const filteredResultsWithUndefined = await Promise.all(
         globalResults.map(async(user) => await managers.appPeersManager.isBroadcast(user) ? user : undefined)
       );
-      const filteredResults = filteredResultsWithUndefined.filter(Boolean);
+      const filteredResults = filteredResultsWithUndefined.filter((user): user is PeerId => user !== undefined);
 
       await this.renderPeerDialogs(filteredResults.map((user) => user.toPeerId(true)), group, middleware);
       if(!middleware()) return;
 
       if(filteredResults.length) {
-        mediaTab.itemsTab.append(group.container);
+        mediaTab.itemsTab?.append(group.container);
       }
       this.afterPerforming(filteredResults.length, mediaTab);
 
@@ -2780,18 +2892,20 @@ export default class AppSearchSuper {
     }
 
     const dialogs = await managers.dialogsStorage.getCachedDialogs();
-    const channelDialogsWithUndefined = await Promise.all(dialogs.map(async(dialog) => await managers.appPeersManager.isBroadcast(dialog.peerId) ? dialog : undefined));
-    const channelDialogs = channelDialogsWithUndefined.filter(Boolean);
+    const channelPeerIdsWithUndefined = await Promise.all(
+      dialogs.map(async(dialog) => dialog.peerId !== undefined && await managers.appPeersManager.isBroadcast(dialog.peerId) ? dialog.peerId : undefined)
+    );
+    const channelPeerIds = channelPeerIdsWithUndefined.filter((peerId): peerId is PeerId => peerId !== undefined);
 
     const rendering: [SearchGroup, Promise<any>][] = [];
-    if(channelDialogs.length) {
+    if(channelPeerIds.length) {
       const group = createSearchGroup({name: 'Chat.Search.JoinedChannels', type: 'channels', middleware});
       group.setActive();
 
       const SHOW_MORE_LIMIT = 5;
-      if(channelDialogs.length > SHOW_MORE_LIMIT) group.needShowMoreButton();
+      if(channelPeerIds.length > SHOW_MORE_LIMIT) group.needShowMoreButton();
 
-      rendering.push([group, this.renderPeerDialogs(channelDialogs.map((dialog) => dialog.peerId), group, middleware)]);
+      rendering.push([group, this.renderPeerDialogs(channelPeerIds, group, middleware)]);
     }
 
     const recommendations = await managers.appChatsManager.getChannelRecommendations().catch((err): undefined => {
@@ -2821,12 +2935,17 @@ export default class AppSearchSuper {
 
     const onClick = (el: HTMLElement): boolean => {
       (async() => {
+        if(!el.dataset.peerId) {
+          return;
+        }
+
         const peerId = el.dataset.peerId.toPeerId();
         const userFull = await this.managers.appProfileManager.getProfile(peerId);
+        const menuButton = userFull.bot_info?.menu_button as BotMenuButton.botMenuButton | undefined;
         hotReloadGuard.appImManager.openWebApp({
           botId: peerId.toUserId(),
-          url: (userFull.bot_info.menu_button as BotMenuButton.botMenuButton).url,
-          buttonText: (userFull.bot_info.menu_button as BotMenuButton.botMenuButton).text,
+          url: menuButton?.url,
+          buttonText: menuButton?.text,
           fromBotMenu: true,
           peerId
         });
@@ -2844,13 +2963,13 @@ export default class AppSearchSuper {
       const filteredResultsWithUndefined = await Promise.all(
         globalResults.map(async(user) => await managers.appPeersManager.isBot(user) ? user : undefined)
       );
-      const filteredResults = filteredResultsWithUndefined.filter(Boolean);
+      const filteredResults = filteredResultsWithUndefined.filter((user): user is PeerId => user !== undefined);
 
       await this.renderPeerDialogs(filteredResults.map((user) => user.toPeerId(false)), group, middleware, 'bots');
       if(!middleware()) return;
 
       if(filteredResults.length) {
-        mediaTab.itemsTab.append(group.container);
+        mediaTab.itemsTab?.append(group.container);
       }
       this.afterPerforming(filteredResults.length, mediaTab);
 
@@ -2877,7 +2996,7 @@ export default class AppSearchSuper {
     group.setActive();
 
     type GetPopularAppsResult = ReturnType<typeof rootScope.managers.appAttachMenuBotsManager.getPopularAppBots>;
-    let currentOffset: string = '', loadPromise: GetPopularAppsResult;
+    let currentOffset: string | undefined = '', loadPromise: GetPopularAppsResult | undefined;
     const APPS_LIMIT_PER_LOAD = 20;
 
     const loadMoreApps = async() => {
@@ -2914,14 +3033,14 @@ export default class AppSearchSuper {
     this.afterPerforming(1, mediaTab);
   }
 
-  globalPostsSearch: ReturnType<typeof wrapGlobalPostsSearch>;
+  globalPostsSearch?: ReturnType<typeof wrapGlobalPostsSearch>;
   private async loadPosts({mediaTab, middleware}: SearchSuperLoadTypeOptions) {
     if(!this.globalPostsSearch) {
       this.globalPostsSearch = wrapGlobalPostsSearch({
         middleware,
-        query: this.searchContext.query
+        query: this.searchContext.query || ''
       });
-      mediaTab.itemsTab.append(this.globalPostsSearch.dom);
+      mediaTab.itemsTab?.append(this.globalPostsSearch.dom);
     }
 
     this.globalPostsSearch.loadMore();
@@ -2952,11 +3071,11 @@ export default class AppSearchSuper {
           onCountChange: (count) => {
             this.setCounter('gifts', count);
 
-            mediaTab.menuTab.classList.toggle('hide', count === 0);
+            mediaTab.menuTab?.classList.toggle('hide', count === 0);
             let needChangeActive = false
             if(count === 0) {
-              needChangeActive = mediaTab.menuTab.classList.contains('active');
-              mediaTab.menuTab.classList.remove('active');
+              needChangeActive = !!mediaTab.menuTab?.classList.contains('active');
+              mediaTab.menuTab?.classList.remove('active');
             }
             this.updateContainerHidden(needChangeActive);
           }
@@ -2971,7 +3090,7 @@ export default class AppSearchSuper {
         this.stargiftsSetCollection = setCollection;
         this.stargiftsStopReorder = stopReorder;
 
-        mediaTab.itemsTab.append(getFirstChild(giftsList, (v) => v instanceof Element) as Element);
+        mediaTab.itemsTab?.append(getFirstChild(giftsList, (v) => v instanceof Element) as Element);
 
         if(this.mediaTab?.type === 'gifts') {
           this.onChangeTab?.(this.mediaTab);
@@ -3036,6 +3155,10 @@ export default class AppSearchSuper {
       });
     }
 
+    if(!inputFilter) {
+      return Promise.resolve();
+    }
+
     const history = this.historyStorage[inputFilter] ??= [];
 
     if(inputFilter === 'inputMessagesFilterEmpty' && !history.length && type !== 'saved') {
@@ -3046,7 +3169,7 @@ export default class AppSearchSuper {
       }
 
       if(
-        !this.searchContext.query.trim() &&
+        !this.searchContext.query?.trim() &&
         !this.searchContext.peerId &&
         !this.searchContext.communityId &&
         !this.searchContext.minDate &&
@@ -3057,10 +3180,11 @@ export default class AppSearchSuper {
       }
     }
 
-    promise = this.loadPromises[type] = Promise.resolve().then(async() => {
-      if(history.length && this.usedFromHistory[inputFilter] < history.length && !justLoad) {
-        const messages: any[] = [];
-        let used = Math.max(0, this.usedFromHistory[inputFilter]);
+    const loadPromise: Promise<number | void> = this.loadPromises[type] = Promise.resolve().then(async() => {
+      const usedFromHistory = this.usedFromHistory[inputFilter];
+      if(history.length && usedFromHistory !== undefined && usedFromHistory < history.length && !justLoad) {
+        const messages: MyMessage[] = [];
+        let used = Math.max(0, usedFromHistory);
         let slicedLength = 0;
 
         do {
@@ -3068,7 +3192,9 @@ export default class AppSearchSuper {
           used += ids.length;
           slicedLength += ids.length;
 
-          const notFilteredMessages = ids.map((m) => apiManagerProxy.getMessageByPeer(m.peerId, m.mid)).filter(Boolean);
+          const notFilteredMessages = ids
+          .map((m) => apiManagerProxy.getMessageByPeer(m.peerId, m.mid))
+          .filter((m): m is MyMessage => Boolean(m));
 
           messages.push(...this.filterMessagesByType(notFilteredMessages, inputFilter));
         } while(slicedLength < loadCount && used < history.length);
@@ -3094,20 +3220,20 @@ export default class AppSearchSuper {
       };
       const value = await managers.appMessagesManager.getHistory(options);
 
-      let messages = value.messages;
-      if(!messages && value.history) {
-        messages = value.history.map((mid) => apiManagerProxy.getMessageByPeer(options.peerId, mid));
+      const rawMessages = value.messages ?? value.history?.map((mid) => apiManagerProxy.getMessageByPeer(options.peerId ?? NULL_PEER_ID, mid));
+      const messages = (rawMessages ?? []).filter((m): m is MyMessage => Boolean(m));
+
+      for(const m of messages) {
+        if(m.mid !== undefined && m.peerId !== undefined) {
+          history.push({mid: m.mid, peerId: m.peerId});
+        }
       }
-
-      messages = messages.filter(Boolean);
-
-      history.push(...messages.map((m) => ({mid: m.mid, peerId: m.peerId})));
 
       if(!middleware()) {
         return;
       }
 
-      if(!this.counters[type]) {
+      if(!this.counters[type] && value.count !== null) {
         this.setCounter(type, value.count);
       }
 
@@ -3129,7 +3255,7 @@ export default class AppSearchSuper {
       this.usedFromHistory[inputFilter] = history.length;
 
       if(!this.loaded[type]) {
-        promise.then(() => {
+        loadPromise.then(() => {
           setTimeout(() => {
             if(!middleware()) return;
             if(this.mediaTab === mediaTab) {
@@ -3149,12 +3275,12 @@ export default class AppSearchSuper {
     }).catch((err) => {
       this.log.error('load error:', err);
     }).finally(() => {
-      if(this.loadPromises[type] === promise) {
+      if(this.loadPromises[type] === loadPromise) {
         this.loadPromises[type] = null;
       }
     });
 
-    return promise;
+    return loadPromise;
   }
 
   /** How far a tab has got, for `ScrollableRefiller`: fetched messages plus the ones already rendered out of them (both only grow within a peer; `cleanup` resets the refiller). `canLoadMediaTab`'s second clause relies on it: `justLoad` grows `historyStorage` WITHOUT rendering, and only the refill chain renders the remainder into a list too short to scroll. A tab with no `inputFilter` has no such state and reports 0 */
@@ -3167,13 +3293,21 @@ export default class AppSearchSuper {
     return Math.max(0, this.usedFromHistory[inputFilter] ?? 0) + (this.historyStorage[inputFilter]?.length ?? 0);
   }
 
+  public setHeld(held: boolean) {
+    const wasHeld = this.held;
+    this.held = held;
+    if(wasHeld && !held) this.scrollable.checkForTriggers();
+  }
+
   private canLoadMediaTab(mediaTab: SearchSuperMediaTab) {
     if(mediaTab.type === 'gifts') {
       return !this.stargiftsStore || (!this.stargiftsStore.loading && !this.stargiftsStore.loaded);
     }
 
     const inputFilter = mediaTab.inputFilter;
-    return !this.loaded[mediaTab.type] || (this.historyStorage[inputFilter] && this.usedFromHistory[inputFilter] < this.historyStorage[inputFilter].length);
+    const history = inputFilter && this.historyStorage[inputFilter];
+    const usedFromHistory = inputFilter ? this.usedFromHistory[inputFilter] : undefined;
+    return !this.loaded[mediaTab.type] || !!(history && usedFromHistory !== undefined && usedFromHistory < history.length);
   }
 
   public getSearchCounters(filters: MessagesFilter[], canCache = true) {
@@ -3196,7 +3330,7 @@ export default class AppSearchSuper {
     }
     const filters = Array.from(filterTypes, (inputFilter) => ({_: inputFilter} as MessagesFilter));
 
-    let canViewSimilar: boolean;
+    let canViewSimilar: boolean | undefined;
     // As on Desktop and Android, the similar-peers request can add its tab later without delaying the profile.
     const canViewSimilarPromise = this.canViewSimilar().then((canView) => canViewSimilar = canView);
 
@@ -3210,7 +3344,8 @@ export default class AppSearchSuper {
       canViewGifts,
       canViewBotPreviews,
       profileTabsData,
-      maybePinnedGifts
+      maybePinnedGifts,
+      isBroadcast
     ] = await Promise.all([
       this.getSearchCounters(filters),
       this.canViewSavedDialogs(),
@@ -3221,7 +3356,8 @@ export default class AppSearchSuper {
       this.canViewGifts(),
       this.canViewBotPreviews(),
       this.getProfileTabsData(),
-      peerId === rootScope.myId && this.managers.appGiftsManager.getPinnedGifts(peerId)
+      peerId === rootScope.myId && this.managers.appGiftsManager.getPinnedGifts(peerId),
+      !threadId && peerId.isAnyChat() && this.managers.appPeersManager.isBroadcast(peerId)
     ]);
 
     if(!middleware()) {
@@ -3245,13 +3381,14 @@ export default class AppSearchSuper {
     let count = 0;
     mediaTabs.forEach((mediaTab) => {
       const counter = counters.find((c) => c.filter._ === mediaTab.inputFilter);
+      const tabCount = counter?.count ?? 0;
 
-      mediaTab.menuTab.classList.toggle('hide', !counter.count);
-      mediaTab.menuTab.classList.remove('active');
+      mediaTab.menuTab?.classList.toggle('hide', !tabCount);
+      mediaTab.menuTab?.classList.remove('active');
 
-      this.setCounter(mediaTab.type, counter.count);
+      this.setCounter(mediaTab.type, tabCount);
 
-      if(counter.count) {
+      if(tabCount) {
         ++count;
       }
     });
@@ -3268,7 +3405,7 @@ export default class AppSearchSuper {
     const giftsCount = profileTabsData.giftsCount ?? 0;
     const showGiftsTab = canViewGifts && giftsCount !== 0;
 
-    const a: [SearchSuperMediaTab, boolean][] = [
+    const a: [SearchSuperMediaTab | undefined, boolean][] = [
       [savedDialogsTab, canViewSavedDialogs],
       [savedTab, canViewSaved],
       [storiesTab, canViewStories],
@@ -3284,7 +3421,7 @@ export default class AppSearchSuper {
         return;
       }
 
-      tab.menuTab.classList.toggle('hide', !value);
+      tab.menuTab?.classList.toggle('hide', !value);
 
       if(value) {
         ++count;
@@ -3293,7 +3430,7 @@ export default class AppSearchSuper {
 
     this.setCounter('gifts', giftsCount);
 
-    if(canViewStories) {
+    if(canViewStories && storiesTab) {
       this.setMediaTabName(storiesTab, peerId.isUser() ? 'Stories' : 'ProfileStories');
     }
 
@@ -3312,14 +3449,15 @@ export default class AppSearchSuper {
       this.setPinnedGifts(maybePinnedGifts);
     }
 
+    this.mediaTabsPeerOrder = orderMediaTabsForPeer(this.mediaTabsDefaultOrder, !!isBroadcast);
     const mainMediaTabType = getMediaTypeForProfileTab(profileTabsData.mainTab);
     this.setMainMediaTab(mainMediaTabType);
-    const firstMediaTab = this.getFirstVisibleMediaTab();
+    const firstMediaTab = this.getDefaultMediaTab();
 
     this.toggleContainerHidden(!firstMediaTab);
     if(firstMediaTab) {
       this.skipScroll = true;
-      this.selectTab(this.mediaTabs.indexOf(firstMediaTab), false);
+      this.selectTab?.(this.mediaTabs.indexOf(firstMediaTab), false);
       if(isMediaTabBlank(firstMediaTab) && this.canLoadMediaTab(firstMediaTab)) {
         this.loadHeld(firstMediaTab);
       }
@@ -3332,18 +3470,18 @@ export default class AppSearchSuper {
 
   private toggleContainerHidden(hidden: boolean) {
     this.container.classList.toggle('hide', hidden);
-    this.container.parentElement.classList.toggle('search-empty', hidden);
+    this.container.parentElement?.classList.toggle('search-empty', hidden);
   }
 
   private updateContainerHidden(changeActive = false) {
     this.setMainMediaTab(this.mainMediaTabType);
-    const visibleTabs = this.mediaTabs.filter((tab) => !tab.menuTab.classList.contains('hide'));
+    const visibleTabs = this.mediaTabs.filter(isMediaTabShown);
     this.toggleContainerHidden(visibleTabs.length === 0);
     const isSingle = visibleTabs.length <= 1;
     this.navScrollableContainer.classList.toggle('is-single', isSingle);
     this.menuGradient.classList.toggle('hide', isSingle);
     if(changeActive && visibleTabs.length) {
-      this.selectTab(this.mediaTabs.indexOf(visibleTabs[0]), false);
+      this.selectTab?.(this.mediaTabs.indexOf(visibleTabs[0]), false);
     }
   }
 
@@ -3405,13 +3543,17 @@ export default class AppSearchSuper {
       return;
     }
 
-    const tabContainer = mediaTab.contentTab.parentElement;
+    const {contentTab, itemsTab} = mediaTab;
+    const tabContainer = contentTab?.parentElement;
+    if(!contentTab || !itemsTab || !tabContainer) {
+      return;
+    }
+
     tabContainer.classList.add('is-holding');
     if(this.tabGhosts.has(mediaTab)) {
       return;
     }
 
-    const {itemsTab} = mediaTab;
     const ghostOf = (element: HTMLElement): HTMLElement => {
       const clone = element.cloneNode(false) as HTMLElement;
       clone.removeAttribute('id');
@@ -3427,8 +3569,8 @@ export default class AppSearchSuper {
     };
 
     const isBlank = isMediaTabBlank(mediaTab);
-    const extras = Array.from(tabContainer.children).filter((child) => child !== mediaTab.contentTab);
-    const ghost = this.createGhost(tabContainer, [ghostOf(mediaTab.contentTab), ...extras]);
+    const extras = Array.from(tabContainer.children).filter((child) => child !== contentTab);
+    const ghost = this.createGhost(tabContainer, [ghostOf(contentTab), ...extras]);
     if(isBlank && !extras.length && PRELOADED_MEDIA_TYPES.has(mediaTab.type)) {
       putPreloader(ghost, true);
     }
@@ -3472,6 +3614,13 @@ export default class AppSearchSuper {
           this.revealTab(mediaTab, {resetScroll: isNewQuery, isLast: isNewQuery});
         }
       });
+      return;
+    }
+
+    if(!this.searchGroups) {
+      if(isNewQuery) {
+        this.middleware.release(this.middleware.takeRetired());
+      }
       return;
     }
 
@@ -3552,9 +3701,10 @@ export default class AppSearchSuper {
       const isWhole = !groups;
       groups ??= this.getSearchGroupsList();
       const wasShown = this.getSearchGroupsList().some((group) => group.isShown);
-      if(animate && isWhole && !merge && wasShown && groups.some((group) => group.isShown !== group.willShow)) {
-        const tabContainer = mediaTab.contentTab.parentElement;
-        const content = mediaTab.contentTab.cloneNode(false) as HTMLElement;
+      const contentTab = mediaTab.contentTab;
+      const tabContainer = contentTab?.parentElement;
+      if(animate && isWhole && !merge && wasShown && contentTab && tabContainer && groups.some((group) => group.isShown !== group.willShow)) {
+        const content = contentTab.cloneNode(false) as HTMLElement;
         content.append(...groups.filter((group) => group.isShown).map((group) => group.ghost()));
         const ghost = this.createGhost(tabContainer, [content]);
         commitSearchGroups(groups, {animate: false});
@@ -3569,8 +3719,8 @@ export default class AppSearchSuper {
       return;
     }
 
-    const tabContainer = mediaTab.contentTab.parentElement;
-    tabContainer.classList.remove('is-holding');
+    const tabContainer = mediaTab.contentTab?.parentElement;
+    tabContainer?.classList.remove('is-holding');
     const ghost = this.tabGhosts.get(mediaTab);
     if(!ghost) {
       release();
@@ -3578,7 +3728,7 @@ export default class AppSearchSuper {
     }
 
     this.tabGhosts.delete(mediaTab);
-    if(!animate) {
+    if(!animate || !tabContainer) {
       this.dropGhost(ghost);
       release();
       return;
@@ -3815,6 +3965,7 @@ export default class AppSearchSuper {
     this.firstLoad = true;
     this.prevTabId = -1;
     this.counters = {};
+    this.mediaTabsPeerOrder = undefined;
     this.setMainMediaTab();
 
     this.lazyLoadQueue.clear();
@@ -3866,9 +4017,11 @@ export default class AppSearchSuper {
       getAnchorTop: () => this.navScrollableContainer.getBoundingClientRect().bottom,
       getItems: () => {
         const mediaTab = this.mediaTab;
-        return mediaTab.type === 'stories' ?
-          mediaTab.contentTab.querySelectorAll<HTMLElement>('.stories-album-content .search-super-item[data-timestamp]') :
-          mediaTab.itemsTab.children;
+        if(mediaTab.type === 'stories') {
+          return mediaTab.contentTab?.querySelectorAll<HTMLElement>('.stories-album-content .search-super-item[data-timestamp]') ?? [];
+        }
+
+        return mediaTab.itemsTab?.children ?? [];
       }
     });
     this.scrollDateBadge.update(true);
@@ -3888,10 +4041,10 @@ export default class AppSearchSuper {
       if(ghost) {
         this.tabGhosts.delete(tab);
         this.dropGhost(ghost);
-        tab.contentTab.parentElement.classList.remove('is-holding');
+        tab.contentTab?.parentElement?.classList.remove('is-holding');
       }
 
-      tab.itemsTab.replaceChildren();
+      tab.itemsTab?.replaceChildren();
       if(tab.type === 'chats') {
         this.getSearchGroupsList().forEach((group) => {
           group.discardDraft();
@@ -3905,7 +4058,7 @@ export default class AppSearchSuper {
 
       if(this.hideEmptyTabs) {
         this.container.classList.add('hide');
-        this.container.parentElement.classList.add('search-empty');
+        this.container.parentElement?.classList.add('search-empty');
       }
 
       if(tab.type === 'chats') {
@@ -3913,13 +4066,15 @@ export default class AppSearchSuper {
       }
 
       if(tab.inputFilter && !this.historyStorage[tab.inputFilter]) {
-        const parent = tab.contentTab.parentElement;
-        const extras = getTabExtras(parent);
-        if(!extras.some((element) => element.classList.contains('preloader'))) {
-          putPreloader(parent, true);
-        }
+        const parent = tab.contentTab?.parentElement;
+        if(parent) {
+          const extras = getTabExtras(parent);
+          if(!extras.some((element) => element.classList.contains('preloader'))) {
+            putPreloader(parent, true);
+          }
 
-        extras.find((element) => element.classList.contains('content-empty'))?.remove();
+          extras.find((element) => element.classList.contains('content-empty'))?.remove();
+        }
       }
     });
 
@@ -3934,7 +4089,7 @@ export default class AppSearchSuper {
     }
   }
 
-  private copySearchContext(newInputFilter: MyInputMessagesFilter, nextRate: number, skipSensitive: boolean) {
+  private copySearchContext(newInputFilter: MyInputMessagesFilter, nextRate: number | undefined, skipSensitive: boolean) {
     const context = copy(this.searchContext) as MediaSearchContext;
     context.inputFilter = {_: newInputFilter};
     context.nextRate = nextRate;
@@ -3954,7 +4109,7 @@ export default class AppSearchSuper {
     this.searchContext = {
       peerId,
       query: query || '',
-      inputFilter: {_: this.mediaTab.inputFilter},
+      inputFilter: {_: this.mediaTab.inputFilter || 'inputMessagesFilterEmpty'},
       threadId,
       folderId,
       minDate,

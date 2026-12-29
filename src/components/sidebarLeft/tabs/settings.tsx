@@ -25,6 +25,7 @@ import InputSearch from '@components/inputSearch';
 import Scrollable from '@components/scrollable2';
 import InlinePortal from '@helpers/solid/inlinePortal';
 import cancelEvent from '@helpers/dom/cancelEvent';
+import isImeKeyEvent from '@helpers/dom/isImeKeyEvent';
 import SettingsSearchResults from '@components/sidebarLeft/settingsSearchResults';
 import TransitionSlider from '@components/transition';
 import appNavigationController, {NavigationItem} from '@components/appNavigationController';
@@ -98,7 +99,7 @@ const Settings = () => {
     }]
   });
 
-  const [searchQuery, setSearchQuery] = createSignal<string>(undefined);
+  const [searchQuery, setSearchQuery] = createSignal<string | undefined>(undefined);
   const isSearching = () => searchQuery() !== undefined;
 
   const mainLayer = document.createElement('div');
@@ -118,7 +119,7 @@ const Settings = () => {
   });
 
   inputSearch.input.addEventListener('keydown', (e) => {
-    if(e.key === 'Escape') {
+    if(e.key === 'Escape' && !isImeKeyEvent(e)) {
       cancelEvent(e);
       closeSearch();
     }
@@ -163,7 +164,7 @@ const Settings = () => {
 
   // A section can take a request to open, and a second click while it is in
   // flight would open it twice — the list stays clickable, the navigation does not.
-  let opening: Promise<void>;
+  let opening: Promise<void> | undefined;
 
   const onResultSelect = (item: SettingsSearchItem) => {
     if(opening) return;
@@ -228,9 +229,10 @@ const Settings = () => {
     const subTab = tab.slider.createTab(item.tabConstructor as any);
     subTab.open(...args);
 
-    if(subTab instanceof SliderSuperTabEventable && item.getInitArgs) {
+    const getInitArgs = item.getInitArgs;
+    if(subTab instanceof SliderSuperTabEventable && getInitArgs) {
       (subTab as SliderSuperTabEventable).eventListener.addEventListener('destroyAfter', (promise) => {
-        item.args = promise.then(() => item.getInitArgs() as any);
+        item.args = promise.then(() => getInitArgs() as any);
       });
     }
   };
@@ -298,7 +300,7 @@ const Settings = () => {
       connectedBot = undefined;
       updateActiveSessions(true);
     }, {once: true});
-    subTab.open({authorizations, connectedBot, ttlDays: authorizationTTLDays});
+    subTab.open({authorizations: authorizations || [], connectedBot, ttlDays: authorizationTTLDays});
   };
 
   const [premiumBlocked, setPremiumBlocked] = createSignal(false);
@@ -358,7 +360,7 @@ const Settings = () => {
         <div class="sidebar-content">
           <Scrollable>
             <Show when={isSearching()}>
-              <SettingsSearchResults query={searchQuery()} onSelect={onResultSelect} />
+              <SettingsSearchResults query={searchQuery() ?? ''} onSelect={onResultSelect} />
             </Show>
           </Scrollable>
         </div>
@@ -370,8 +372,8 @@ const Settings = () => {
             <Row.Icon icon="gram_filled" />
             <Row.Title
               titleRight={walletBalance() && <>
-                {walletBalance().whole}
-                <span style={{'font-size': 'calc(13em / 17)'}}>{walletBalance().fraction}</span>
+                {walletBalance()?.whole}
+                <span style={{'font-size': 'calc(13em / 17)'}}>{walletBalance()?.fraction}</span>
               </>}
               titleRightSecondary
             >

@@ -21,7 +21,7 @@ import cancelEvent from '@helpers/dom/cancelEvent';
 import {attachClickEvent} from '@helpers/dom/clickEvent';
 import {toastNew} from '@components/toast';
 import replaceContent from '@helpers/dom/replaceContent';
-import {ChatFull, Chat as MTChat, GroupCall, Dialog, InputGroupCall, User, UserFull} from '@layer';
+import {ChatFull, Chat as MTChat, GroupCall, Dialog, InputGroupCall, Message, User, UserFull} from '@layer';
 import IS_GROUP_CALL_SUPPORTED from '@environment/groupCallSupport';
 import IS_CALL_SUPPORTED from '@environment/callSupport';
 import {CallType} from '@lib/calls/types';
@@ -43,6 +43,7 @@ import {isWalletAvailable, isWalletReleased} from '@lib/wallet/release';
 import blockUserWithConfirmation, {unblockUser} from '@components/blockUser';
 import shareContact, {canShareContact} from '@components/shareContact';
 import addContact from '@components/addContact';
+import openTabOf from '@components/openTabOf';
 import canClearHistory from '@appManagers/utils/chats/canClearHistory';
 import IS_LIVE_STREAM_SUPPORTED from '@environment/liveStreamSupport';
 import {avatarNew, findUpAvatar} from '@components/avatarNew';
@@ -55,8 +56,10 @@ import {showRtmpStartStreamPopup} from '@components/rtmp/adminPopup';
 import showSendGiftPopup from '@components/popups/sendGift';
 import {openRemoveFeePopup} from '@components/chat/removeFee';
 import {createTopbarPlates, TopbarPlates} from '@components/chat/topbarPlates';
+import type {TopbarPlateController} from '@components/chat/topbarPlate';
 import pause from '@helpers/schedulers/pause';
 import getPeerId from '@appManagers/utils/peers/getPeerId';
+import isPeerTranslationHidden from '@appManagers/utils/peers/isPeerTranslationHidden';
 import namedPromises from '@helpers/namedPromises';
 import {createEffect, createRoot, on, untrack} from 'solid-js';
 import {getManagersSession} from '@lib/accounts/getCurrentAccount';
@@ -79,6 +82,8 @@ import getAddBotToChatAction from '@appManagers/utils/bots/getAddBotToChatAction
 import canReportBot from '@appManagers/utils/bots/canReportBot';
 import joinChat from '@components/chat/joinChat';
 import verifyMenuItem from '@helpers/verifyMenuItem';
+import {toggleWarningBadge} from '@components/generateFakeIcon';
+import {hotHostsBy} from '@helpers/hotModule';
 
 type ButtonToVerify = {element?: HTMLElement, verify: () => boolean | Promise<boolean>};
 
@@ -89,8 +94,8 @@ export default class ChatTopbar {
   private backIcon: Icon = 'left';
   private btnBackBadge: HTMLElement;
   private chatInfo: HTMLDivElement;
-  private avatar: ReturnType<typeof avatarNew>;
-  private avatarMiddlewareHelper: MiddlewareHelper;
+  private avatar: ReturnType<typeof avatarNew> | undefined;
+  private avatarMiddlewareHelper: MiddlewareHelper | undefined;
   private title: HTMLDivElement;
   private subtitle: HTMLDivElement;
   private chatUtils: HTMLDivElement;
@@ -104,8 +109,8 @@ export default class ChatTopbar {
   private autoDeleteBtnMenuOptions: ButtonMenuItemOptionsVerifiable;
   private deleteChatBtnMenuOptions: ButtonMenuItemOptionsVerifiable;
 
-  public plates: TopbarPlates;
-  public pinnedMessage: ChatPinnedMessageController;
+  public plates?: TopbarPlates;
+  public pinnedMessage?: ChatPinnedMessageController;
 
 
   public listenerSetter: ListenerSetter;
@@ -177,7 +182,7 @@ export default class ChatTopbar {
     this.chatUtils = document.createElement('div');
     this.chatUtils.classList.add('chat-utils');
 
-    this.plates = createTopbarPlates(this, this.chat, this.managers);
+    const plates = this.plates = createTopbarPlates(this, this.chat, this.managers);
 
     if(this.menuButtons.length) {
       this.btnMore = ButtonMenuToggle({
@@ -197,7 +202,7 @@ export default class ChatTopbar {
           const deleteButton = this.deleteChatBtnMenuOptions;
           if(deleteButton?.element) {
             const deleteButtonText = await this.managers.appPeersManager.getDeleteButtonText(this.chat.monoforumThreadId || this.peerId);
-            deleteButton.element.lastChild.replaceWith(i18n(deleteButtonText));
+            deleteButton.element.lastChild?.replaceWith(i18n(deleteButtonText));
           }
 
           this.autoDeleteBtnMenuOptions.onOpen?.();
@@ -237,10 +242,10 @@ export default class ChatTopbar {
     // the pinned plate is prepended here by `revealPreparedPinnedMessage`, in the
     // same frame as the bubbles it belongs to
 
-    this.plates.mount(this.floatingPlatesWrapper);
+    plates.mount(this.floatingPlatesWrapper);
 
-    this.listenerSetter.add(window)('resize', this.onResize);
-    this.listenerSetter.add(mediaSizes)('changeScreen', this.onChangeScreen);
+    // Not the window's own `resize`: the columns have their old widths then, and a plate that wraps its text is measured by them
+    this.listenerSetter.add(mediaSizes)('resize', this.setFloating);
 
     attachClickEvent(this.container, (e) => {
       if(
@@ -458,10 +463,10 @@ export default class ChatTopbar {
 
     const onBoostClick = () => openBoosts({peerId: this.peerId, slider: this.appSidebarRight});
 
-    const getBotAddToChatAction = () => this.peerId.isUser() && getAddBotToChatAction(
+    const getBotAddToChatAction = () => this.peerId.isUser() ? getAddBotToChatAction(
       this.chat.peer as User.user,
       this.chat.fullPeer() as UserFull.userFull
-    );
+    ) : undefined;
     const onAddBotToChat = () => showAddBotToChat({botId: this.peerId.toUserId()});
     const verifyAddBotToChat = (text: LangPackKey) => () => getBotAddToChatAction()?.text === text;
 
@@ -593,7 +598,7 @@ export default class ChatTopbar {
       onClick: () => {
         this.addContact();
       },
-      verify: async() => !this.chat.isBot && (this.chat.monoforumThreadId || this.peerId).isUser() && !(await this.managers.appPeersManager.isContact(this.chat.monoforumThreadId || this.peerId))
+      verify: async() => !this.chat.isBot && this.contactPeerId.isUser() && !(await this.managers.appPeersManager.isContact(this.contactPeerId))
     }, {
       icon: 'adduser',
       text: 'AddToGroup',
@@ -700,8 +705,7 @@ export default class ChatTopbar {
           return false;
         }
 
-        const fullPeer = await this.managers.appProfileManager.getCachedProfileByPeerId(this.peerId);
-        return fullPeer && 'pFlags' in fullPeer && !!fullPeer.pFlags.translations_disabled;
+        return isPeerTranslationHidden(await this.managers.appProfileManager.getCachedProfileByPeerId(this.peerId));
       }
     }, {
       icon: 'lock',
@@ -866,16 +870,17 @@ export default class ChatTopbar {
     });
   }
 
+  private get contactPeerId() {
+    return this.chat.monoforumThreadId || this.peerId;
+  }
+
   public addContact() {
-    addContact(this.peerId, this.appSidebarRight);
+    addContact(this.contactPeerId, this.appSidebarRight);
   }
 
   public editBot() {
-    if(!this.appSidebarRight.isTabExists(hotReloadGuard.tabs.AppEditBotTab)) {
-      this.appSidebarRight.createTab(hotReloadGuard.tabs.AppEditBotTab).open(this.peerId);
-
-      this.appSidebarRight.toggleSidebar(true);
-    }
+    openTabOf(this.appSidebarRight, hotReloadGuard.tabs.AppEditBotTab, this.peerId);
+    this.appSidebarRight.reveal();
   }
 
   public blockUser(showReport?: boolean, showDelete?: boolean, onConfirmed?: (promise: Promise<any>) => void) {
@@ -895,7 +900,7 @@ export default class ChatTopbar {
   }
 
   private verifyToggleFee = async(requirePayment: boolean) => {
-    if(!this.chat.monoforumThreadId) return;
+    if(!this.chat.monoforumThreadId) return false;
 
     const {chat, dialog} = await namedPromises({
       chat: this.chat.peer,
@@ -930,7 +935,7 @@ export default class ChatTopbar {
       committedFilters: this.chat.bubbles.committedLogsFilters,
       HotReloadGuard: SolidJSHotReloadGuardProvider,
       onFinish: ({committedFilters}) => {
-        this.chat.bubbles.setLogFilters(committedFilters);
+        this.chat.bubbles.setLogFilters(committedFilters ?? undefined);
       }
     });
   })
@@ -1020,7 +1025,7 @@ export default class ChatTopbar {
       }
 
       const middleware = this.chat.bubbles.getMiddleware();
-      this.plates.requests.set(
+      this.plates?.requests.set(
         this.peerId,
         recentRequesters.map((userId) => userId.toPeerId(false)),
         requestsPending
@@ -1033,17 +1038,24 @@ export default class ChatTopbar {
       });
     });
 
+    this.listenerSetter.add(rootScope)('dialogs_multiupdate', (dialogs) => {
+      const dialog = this.spamBadgePeerId && dialogs.get(this.spamBadgePeerId)?.dialog;
+      if(dialog) {
+        this.setSpamMarked(!!dialog.pFlags.spam);
+      }
+    });
+
     this.listenerSetter.add(rootScope)('peer_settings', async({peerId, settings}) => {
       if(this.peerId !== peerId) {
         return;
       }
 
-      const callback = this.plates.actions.set(peerId, settings);
-      callback();
+      const callback = this.plates?.actions.set(peerId, settings);
+      callback?.();
     });
 
     this.listenerSetter.add(rootScope)('chat_automation_update', (connectedBot) => {
-      this.plates.automation.handleConnectedBotUpdate(connectedBot?.bot_id as UserId);
+      this.plates?.automation.handleConnectedBotUpdate(connectedBot?.bot_id as UserId);
     });
 
     this.listenerSetter.add(rootScope)('right_sidebar_toggle', () => {
@@ -1054,7 +1066,7 @@ export default class ChatTopbar {
       const middleware = this.chat.bubbles.getMiddleware();
       if(!middleware() || !this.pinnedMessage) return;
 
-      this.pinnedMessage.setUserHidden(!!this.chat.appState.hiddenPinnedMessages[getPinnedMessagesKey(this.chat.peerId, this.chat.threadId)]);
+      this.pinnedMessage.setUserHidden(!!this.chat.appState.hiddenPinnedMessages[getPinnedMessagesKey(this.chat.peerId, this.chat.threadId || this.chat.monoforumThreadId)]);
 
       if(isTopMessage) {
         this.pinnedMessage.unsetScrollDownListener();
@@ -1076,7 +1088,7 @@ export default class ChatTopbar {
     });
 
     this.listenerSetter.add(rootScope)('monoforum_dialogs_update', async({dialogs}) => {
-      if(!this.chat.isMonoforum || !this.chat.monoforumThreadId) return;
+      if(!this.chat.isMonoforum || !this.chat.monoforumThreadId || !this.plates) return;
 
       const found = dialogs.find(dialog => dialog.parentPeerId === this.chat.peerId && dialog.peerId === this.chat.monoforumThreadId);
       if(!found) return;
@@ -1087,19 +1099,20 @@ export default class ChatTopbar {
 
     this.listenerSetter.add(rootScope)('auto_delete_period_update', ({peerId, period}) => {
       if(peerId !== this.peerId || this.chat.type !== ChatType.Chat) return;
-      this.avatar.setAutoDeletePeriod(period);
+      this.avatar?.setAutoDeletePeriod(period);
     });
 
     return this;
   }
 
   public openPinned(byCurrent: boolean) {
-    const currentMid = byCurrent ? +this.pinnedMessage.container.dataset.mid : 0;
+    const currentMid = byCurrent ? +(this.pinnedMessage?.container.dataset.mid ?? 0) : 0;
     this.chat.appImManager.setInnerPeer({
       peerId: this.peerId,
       // the pinned list is per-topic in a forum — without the thread the tab
       // would list every pin of the forum instead of this topic's
       threadId: this.chat.threadId,
+      monoforumThreadId: this.chat.monoforumThreadId,
       lastMsgId: currentMid || 0,
       type: ChatType.Pinned
     });
@@ -1129,7 +1142,7 @@ export default class ChatTopbar {
     pause(200).then(() => this.canClickOnDirectMessagesBtn = true);
 
     const chat = this.chat.peer;
-    if(chat._ !== 'channel') return;
+    if(chat?._ !== 'channel' || !chat.linked_monoforum_id) return;
 
     hotReloadGuard.appImManager.setInnerPeer({
       peerId: chat.linked_monoforum_id.toPeerId(true)
@@ -1142,14 +1155,6 @@ export default class ChatTopbar {
 
   private onUnmuteClick = () => {
     this.managers.appMessagesManager.togglePeerMute({peerId: this.peerId, threadId: this.chat.threadId});
-  };
-
-  private onResize = () => {
-    this.setFloating();
-  };
-
-  private onChangeScreen = (from: ScreenSize, to: ScreenSize) => {
-    this.onResize();
   };
 
   public destroy() {
@@ -1169,6 +1174,10 @@ export default class ChatTopbar {
     if(!this.chat.peerId) {
       this.container.classList.add('hide');
     }
+
+    // * the chat may be opened again with its dialog gone: the mark is asked for anew
+    this.setSpamMarked(false);
+    this.spamBadgePeerId = undefined;
   }
 
   private appendPinnedMessage(pinnedMessage: ChatPinnedMessageController) {
@@ -1181,8 +1190,12 @@ export default class ChatTopbar {
   }
 
   private pinnedMessageSetupForKey: string | undefined;
+  // the room of a pinned plate that is not up yet, kept by `setFloating`
+  private pinnedReserve = false;
+  private spamBadge?: HTMLElement;
+  private spamBadgePeerId?: PeerId;
   private pendingPinnedSetup:
-    | {kind: 'install', newPlate: ChatPinnedMessageController, prepareInitialPromise?: Promise<void>}
+    | {kind: 'install', newPlate: ChatPinnedMessageController, prepareInitialPromise?: Promise<void>, reserve?: boolean}
     | {kind: 'destroy'}
     | null = null;
 
@@ -1204,7 +1217,7 @@ export default class ChatTopbar {
    */
   public setupPinnedMessageForPeer(): Promise<void> | undefined {
     const peerId = this.chat.peerId;
-    const threadId = this.chat.threadId;
+    const threadId = this.chat.threadId || this.chat.monoforumThreadId;
     // The pinned list is per-topic in a forum, and on mobile the same chat
     // instance is reused across peer changes — keying on peerId alone would
     // keep the previous topic's plate on a topic switch.
@@ -1232,9 +1245,12 @@ export default class ChatTopbar {
 
     const newPlate = createChatPinnedMessage(this, this.chat, this.managers);
     let prepareInitialPromise: Promise<void> | undefined;
+    let reserve = false;
 
     if(this.chat.type === ChatType.Discussion) {
-      newPlate.setStaticMessage(this.chat.threadId);
+      if(this.chat.threadId) {
+        newPlate.setStaticMessage(this.chat.threadId);
+      }
     } else {
       newPlate.setUserHidden(!!this.chat.appState.hiddenPinnedMessages[getPinnedMessagesKey(peerId, threadId)]);
       const savedPosition = this.chat.appImManager.getChatSavedPosition(this.chat);
@@ -1247,17 +1263,31 @@ export default class ChatTopbar {
       // per-topic (the plate fetches it with `threadId`), so seeding from it
       // would paint a foreign pin — or any pin at all in a topic that has
       // none — until the thread-scoped fetch resolves and hides it again.
-      const pinnedMessageId = !threadId && cachedFull && 'pinned_msg_id' in cachedFull ?
-        cachedFull.pinned_msg_id :
+      // A channel carries its pin itself too, for one opened without its
+      // full peer at hand (from News).
+      // * a restricted channel's posts are not shown, a cached one neither
+      const channel = !threadId && !cachedFull && peerId.isAnyChat() && !this.chat.isRestricted ?
+        apiManagerProxy.getChat(peerId.toChatId()) :
         undefined;
+      const knownPinId = threadId ? undefined : cachedFull ?
+        ('pinned_msg_id' in cachedFull ? cachedFull.pinned_msg_id : undefined) :
+        (channel?._ === 'channel' ? channel.pinned_msg_id : undefined);
+      // * the channel's own record is not updated by an unpin: its post says whether it still is
+      const pinnedMessageId = knownPinId && (
+        cachedFull || (apiManagerProxy.getMessageByPeer(peerId, knownPinId) as Message.message)?.pFlags?.pinned
+      ) ? knownPinId : undefined;
       const hint = savedPosition?.pinnedMessages ||
         (pinnedMessageId ? {mid: pinnedMessageId, index: 0, count: 1} : undefined);
       if(hint) {
         prepareInitialPromise = newPlate.prepareInitial(hint);
       }
+
+      // * a channel opened from News keeps its pin's room from the start, as Android does (`newsReservePinned`): the
+      // * plate that comes once the pins load covers none of the post
+      reserve = this.chat.fromNews && !this.chat.isRestricted && !!knownPinId && !newPlate.isUserHidden();
     }
 
-    this.pendingPinnedSetup = {kind: 'install', newPlate, prepareInitialPromise};
+    this.pendingPinnedSetup = {kind: 'install', newPlate, prepareInitialPromise, reserve};
     return prepareInitialPromise;
   }
 
@@ -1273,9 +1303,11 @@ export default class ChatTopbar {
     if(pending.kind === 'install') {
       this.appendPinnedMessage(pending.newPlate);
       this.pinnedMessage = pending.newPlate;
+      this.pinnedReserve = !!pending.reserve;
       pending.newPlate.revealPrepared();
     } else {
       this.pinnedMessage = undefined;
+      this.pinnedReserve = false;
     }
     old?.destroy();
     this.setFloating();
@@ -1297,7 +1329,7 @@ export default class ChatTopbar {
 
       if(
         !avatar ||
-        avatar.node.dataset.peerId.toPeerId() !== usePeerId ||
+        avatar.node.dataset.peerId?.toPeerId() !== usePeerId ||
         avatar.node.dataset.threadId !== (useThreadId ? '' + useThreadId : undefined) ||
         peerId === rootScope.myId
       ) {
@@ -1320,14 +1352,15 @@ export default class ChatTopbar {
 
     this.status?.destroy();
     const status = this.status = this.createStatus();
+    const {plates} = this;
 
     const promises = [
       newAvatar?.readyThumbPromise,
       this.setTitleManual(),
       status?.prepare(true),
-      modifyAckedPromise(this.plates.requests.setPeerId(peerId)),
-      modifyAckedPromise(this.plates.actions.setPeerId(peerId)),
-      modifyAckedPromise(this.plates.removeFee.setPeerId(peerId)),
+      plates ? modifyAckedPromise(plates.requests.setPeerId(peerId)) : undefined,
+      plates ? modifyAckedPromise(plates.actions.setPeerId(peerId)) : undefined,
+      plates ? modifyAckedPromise(plates.removeFee.setPeerId(peerId)) : undefined,
       this.chat.type === ChatType.Chat ? modifyAckedPromise(this.chat.getAutoDeletePeriod()) : undefined,
       this.setupPinnedMessageForPeer()
     ] as const;
@@ -1365,7 +1398,7 @@ export default class ChatTopbar {
         }
 
         if(this.avatar) {
-          this.avatarMiddlewareHelper.destroy();
+          this.avatarMiddlewareHelper?.destroy();
           this.avatar.node.remove();
         }
 
@@ -1398,46 +1431,54 @@ export default class ChatTopbar {
 
       this.container.classList.remove('hide');
 
-      if(setRequestsCallback.result instanceof Promise) {
-        this.plates.requests.unset(peerId);
-      }
-
-      if(setActionsCallback.result instanceof Promise) {
-        this.plates.actions.unset(peerId);
-      }
-
-      if(setChatRemoveFeeCallback.result instanceof Promise) {
-        this.plates.removeFee.hide();
-      }
-
-      this.plates.live?.setPeerId(peerId);
-      this.plates.groupCall?.setPeerId(peerId);
-      this.plates.translation.setPeerId(peerId);
-      this.plates.sponsored.setPeerId(peerId);
-
-      callbackify(setRequestsCallback.result, (callback) => {
-        if(!middleware()) {
-          return;
+      if(plates) {
+        if(setRequestsCallback?.result instanceof Promise) {
+          plates.requests.unset(peerId);
         }
 
-        callback();
-      });
-
-      callbackify(setActionsCallback.result, (callback) => {
-        if(!middleware()) {
-          return;
+        if(setActionsCallback?.result instanceof Promise) {
+          plates.actions.unset(peerId);
         }
 
-        callback();
-      });
-
-      callbackify(setChatRemoveFeeCallback.result, (callback) => {
-        if(!middleware()) {
-          return;
+        if(setChatRemoveFeeCallback?.result instanceof Promise) {
+          plates.removeFee.hide();
         }
 
-        callback();
-      });
+        plates.live?.setPeerId(peerId);
+        plates.groupCall?.setPeerId(peerId);
+        plates.translation.setPeerId(peerId);
+        plates.sponsored.setPeerId(peerId);
+
+        if(setRequestsCallback) {
+          callbackify(setRequestsCallback.result, (callback) => {
+            if(!middleware()) {
+              return;
+            }
+
+            callback();
+          });
+        }
+
+        if(setActionsCallback) {
+          callbackify(setActionsCallback.result, (callback) => {
+            if(!middleware()) {
+              return;
+            }
+
+            callback();
+          });
+        }
+
+        if(setChatRemoveFeeCallback) {
+          callbackify(setChatRemoveFeeCallback.result, (callback) => {
+            if(!middleware()) {
+              return;
+            }
+
+            callback();
+          });
+        }
+      }
 
       this.container.classList.toggle('show-back-button', needArrowBack);
       this.setBackIcon(fromNews ? 'close' : 'left');
@@ -1453,7 +1494,7 @@ export default class ChatTopbar {
     replaceButtonIcon(this.btnBack, icon);
   }
 
-  public async setTitleManual(count?: number) {
+  public async setTitleManual(count?: number | null) {
     const {peerId, threadId, monoforumThreadId} = this.chat;
     let titleEl: HTMLElement, icons: Element[];
     const oldMiddlewareHelper = this.titleMiddlewareHelper;
@@ -1462,6 +1503,7 @@ export default class ChatTopbar {
     const middleware = middlewareHelper.get();
     if(this.chat.type === ChatType.Pinned) {
       if(count === undefined) titleEl = i18n('Loading');
+      else if(count === null) titleEl = i18n('PinnedMessages');
       else titleEl = i18n('PinnedMessagesCount', [count]);
 
       if(count === undefined) {
@@ -1473,18 +1515,12 @@ export default class ChatTopbar {
         // `inputMessagesFilterPinned` search this tab's list is built from, so
         // the title can't disagree with what's rendered under it — the same
         // source the official clients use for this counter.
-        this.managers.appMessagesManager.getPinnedMessage(peerId, this.chat.threadId).then(({count}) => {
+        this.managers.appMessagesManager.getPinnedMessage(peerId, threadId || monoforumThreadId).then(({count, maxId}) => {
           if(!middleware()) return;
-          this.setTitle(count);
+          this.setTitle(count ?? null);
 
-          if(!count) {
-            this.chat.appImManager.setPeer();
-
-            // ! костыль, это скроет закреплённые сообщения сразу, вместо того, чтобы ждать пока анимация перехода закончится
-            const originalChat = this.chat.appImManager.chat;
-            if(originalChat.topbar.pinnedMessage) {
-              originalChat.topbar.pinnedMessage.setHidden(true);
-            }
+          if(count === 0 || (count == null && !maxId)) {
+            this.chat.closePinnedMessages();
           }
         });
       }
@@ -1499,7 +1535,7 @@ export default class ChatTopbar {
         minusFirst: this.chat.isForum
       });
       if(count === undefined && middleware()) {
-        this.setMessagesCount(el, 'Chat.Title.Comments', this.chat.getHistoryStorage().count, this.chat.isForum);
+        this.setMessagesCount(el, 'Chat.Title.Comments', this.chat.getHistoryStorage()?.count, this.chat.isForum);
       }
 
       titleEl = el.element;
@@ -1532,10 +1568,41 @@ export default class ChatTopbar {
       }
 
       replaceContent(this.title, titleEl);
+      this.refreshSpamBadge(middleware);
     };
   }
 
-  public setTitle(count?: number) {
+  /**
+   * A private chat the server marked as spam says so after its name, as tdesktop's top bar does (`dialog.spam`); asked
+   * of the worker after the title is up, not before it, so the chat opens without waiting for it
+   */
+  private refreshSpamBadge(middleware: Middleware) {
+    const {peerId, threadId, monoforumThreadId} = this.chat;
+    const canBeMarked = this.chat.type === ChatType.Chat && !threadId && !monoforumThreadId && peerId.isUser();
+    if(!canBeMarked || this.spamBadgePeerId !== peerId) {
+      this.setSpamMarked(false);
+    } else if(this.spamBadge) {
+      this.title.append(this.spamBadge);
+    }
+
+    if(!canBeMarked || this.spamBadgePeerId === peerId) {
+      this.spamBadgePeerId = canBeMarked ? peerId : undefined;
+      return;
+    }
+
+    this.spamBadgePeerId = peerId;
+    this.managers.appMessagesManager.getDialogOnly(peerId).then((dialog) => {
+      if(middleware() && this.spamBadgePeerId === peerId) {
+        this.setSpamMarked(!!dialog?.pFlags.spam);
+      }
+    });
+  }
+
+  private setSpamMarked(marked: boolean) {
+    this.spamBadge = toggleWarningBadge(this.title, this.spamBadge, marked, 'SpamBadge');
+  }
+
+  public setTitle(count?: number | null) {
     this.setTitleManual(count).then((setTitleCallback) => setTitleCallback());
   }
 
@@ -1549,12 +1616,17 @@ export default class ChatTopbar {
     const containers = [
       this.pinnedMessage,
       ...(this.plates?.all || [])
-    ].filter(Boolean);
+    ].filter((container): container is TopbarPlateController => !!container);
     const TOPBAR_GAP = 8;
     const PLATE_DIVIDER = 1;
 
     const visible = containers.filter((container) => container.isVisible());
     const count = visible.length;
+    const pinned = this.pinnedMessage;
+    // * the room goes once the plate holds it itself (`dropPinnedReserve`: there is none to show)
+    if(this.pinnedReserve && (!pinned || pinned.isVisible() || pinned.isUserHidden())) {
+      this.pinnedReserve = false;
+    }
 
     // Un-hide the wrapper BEFORE measuring any 'auto' plate height below. The
     // wrapper is `display: none` while no plate is visible (count === 0), and an
@@ -1564,22 +1636,33 @@ export default class ChatTopbar {
     // never reserve its padding-top, leaving it overlapping the chat content.
     this.floatingPlatesWrapper.classList.toggle('hide', count === 0);
 
-    let platesHeight = 0;
+    let platesHeight = this.pinnedReserve && pinned ? pinned.height as number : 0;
     for(const container of visible) {
       platesHeight += container.height === 'auto' ? container.container.offsetHeight : container.height;
     }
 
-    const floatingHeight = count > 0 ? platesHeight + Math.max(0, count - 1) * PLATE_DIVIDER + TOPBAR_GAP : 0;
+    const roomCount = count + (this.pinnedReserve ? 1 : 0);
+    const floatingHeight = roomCount > 0 ? platesHeight + Math.max(0, roomCount - 1) * PLATE_DIVIDER + TOPBAR_GAP : 0;
     const reservedFloatingHeight = this.chat.container.classList.contains('is-search-active') ? 0 : floatingHeight;
     this.container.dataset.floating = '' + count;
     this.chat.container.style.setProperty(
       '--pinned-floating-height',
-      `calc(${reservedFloatingHeight}px + var(--topbar-floating-call-height) + var(--topbar-floating-audio-height))`
+      `calc(${reservedFloatingHeight}px + var(--topbar-floating-height))`
     );
     this.chat.updatePinnedFloatingHeight(reservedFloatingHeight);
   };
 
-  private setMessagesCount(el: I18n.IntlElement, key: LangPackKey, count: number | null, minusFirst?: boolean) {
+  /** The plate found no pin to show, or could not ask: the room kept for it goes */
+  public dropPinnedReserve(plate: ChatPinnedMessageController) {
+    if(!this.pinnedReserve || this.pinnedMessage !== plate) {
+      return;
+    }
+
+    this.pinnedReserve = false;
+    this.setFloating();
+  }
+
+  private setMessagesCount(el: I18n.IntlElement, key: LangPackKey, count: number | null | undefined, minusFirst?: boolean) {
     el.compareAndUpdate(typeof(count) !== 'number' ?
       {key: 'Loading', args: undefined} :
       {key, args: [count - (minusFirst ? 1 : 0)]}
@@ -1608,9 +1691,9 @@ export default class ChatTopbar {
       middleware.onDestroy(dispose);
 
       createEffect(on(
-        () => [this.chat.historyStorage.count, this.chat.historyStorage.wasFetched] as const,
+        () => [this.chat.historyStorage?.count, this.chat.historyStorage?.wasFetched] as const,
         ([count]) => this.setMessagesCount(el, key, count, minusFirst),
-        {defer: displayLoading ? !this.chat.historyStorage.wasFetched : true}
+        {defer: displayLoading ? !this.chat.historyStorage?.wasFetched : true}
       ));
     });
 
@@ -1628,7 +1711,7 @@ export default class ChatTopbar {
       }
     });
 
-    let prepare: (needClear: boolean) => Promise<() => void>;
+    let prepare: (needClear: boolean) => Promise<(() => void) | undefined>;
     if(this.chat.type === ChatType.Saved || this.peerId === rootScope.myId) {
       const el = this.messagesCounter({
         middleware,
@@ -1638,7 +1721,9 @@ export default class ChatTopbar {
 
       prepare = async() => {
         const historyStorage = this.chat.getHistoryStorage();
-        el.compareAndUpdate({args: [historyStorage.count]});
+        if(typeof(historyStorage?.count) === 'number') {
+          el.compareAndUpdate({args: [historyStorage.count]});
+        }
         return () => replaceContent(this.subtitle, el.element);
       };
     } else if(this.chat.threadId) {
@@ -1677,7 +1762,7 @@ export default class ChatTopbar {
     } else if(this.chat.isMonoforum) {
       listenerSetter.add(rootScope)('history_multiappend', (message) => {
         if(message.peerId !== this.chat.peerId) return;
-        if(this.chat.monoforumThreadId && getPeerId(message?.saved_peer_id) !== this.chat.monoforumThreadId) return;
+        if(this.chat.monoforumThreadId && (!message?.saved_peer_id || getPeerId(message.saved_peer_id) !== this.chat.monoforumThreadId)) return;
         setAuto();
       });
 
@@ -1693,17 +1778,20 @@ export default class ChatTopbar {
           limit: 1
         });
 
-        const initialCount = ackedResult.cached ? (await ackedResult.result).count || 0 : '~';
+        const initialCount = ackedResult.cached ? ((await ackedResult.result).count ?? '~') : '~';
 
         const el = new I18n.IntlElement({
           key: 'ChannelDirectMessages.MessagesCount',
           args: [initialCount]
         });
 
-        if(!ackedResult.cached) ackedResult.result?.then(({count}) => el.compareAndUpdate({
-          key: 'ChannelDirectMessages.MessagesCount',
-          args: [count]
-        }));
+        if(!ackedResult.cached) ackedResult.result?.then(({count}) => {
+          if(count == null) return;
+          el.compareAndUpdate({
+            key: 'ChannelDirectMessages.MessagesCount',
+            args: [count]
+          });
+        });
 
         return () => replaceContent(this.subtitle, el.element);
       };
@@ -1794,4 +1882,7 @@ export default class ChatTopbar {
   }
 }
 
-if(import.meta.hot) import.meta.hot.accept();
+if(import.meta.hot) {
+  import.meta.hot.accept();
+  hotHostsBy(import.meta.hot, '.chat.active', ChatTopbar, {own: true});
+}

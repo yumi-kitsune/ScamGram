@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import '@helpers/peerIdPolyfill';
 import deferred from '@/tests/helpers/deferred';
 import makeSilentLogger from '@/tests/helpers/silentLogger';
@@ -7,14 +8,14 @@ vi.stubGlobal('IntersectionObserver', IntersectionObserverMock);
 vi.stubGlobal('fetch', () => new Promise(() => {}));
 
 const mocks = vi.hoisted(() => ({
-  imageDeferred: undefined as ReturnType<typeof deferred<string>>,
+  imageDeferred: undefined as ReturnType<typeof deferred<string>> | undefined,
   imageAsked: false
 }));
 
 vi.mock('@helpers/createNotificationImage', () => ({
   default: () => {
     mocks.imageAsked = true;
-    return mocks.imageDeferred.promise;
+    return mocks.imageDeferred!.promise;
   }
 }));
 vi.mock('@lib/accounts/accountController', () => ({
@@ -56,7 +57,7 @@ describe('a notification being built', () => {
     const notify = vi.spyOn(manager, 'notify').mockResolvedValue(true);
     manager.accounts = new Map([[1, {
       managers: {
-        appPeersManager: {getPeerString: async() => 'peer5', isForum: async() => false},
+        appPeersManager: {getPeerString: async() => 'peer5', isForum: async() => false, isBotforum: async() => false},
         appMessagesManager: {getMessageByPeer: async() => message},
         appUsersManager: {getSelf: async() => ({})}
       }
@@ -68,8 +69,8 @@ describe('a notification being built', () => {
     return {manager, notify};
   }
 
-  const build = (manager: any) => manager.buildNotification({
-    message,
+  const build = (manager: any, silent?: boolean) => manager.buildNotification({
+    message: {...message, pFlags: {...message.pFlags, silent}},
     accountNumber: 1,
     peerTypeNotifySettings: {show_previews: false},
     isOtherTabActive: false
@@ -81,20 +82,21 @@ describe('a notification being built', () => {
     await vi.waitFor(() => expect(mocks.imageAsked).toBe(true));
 
     manager.cancel('msg_1_5_7');
-    mocks.imageDeferred.resolve('image');
+    mocks.imageDeferred!.resolve('image');
     await built;
 
     expect(notify).not.toHaveBeenCalled();
   });
 
-  test('is shown when nothing cancels it', async() => {
+  test.each([undefined, true])('is shown when nothing cancels it, with no sound for a message sent silently (%s)', async(silent) => {
     const {manager, notify} = setup();
-    const built = build(manager);
+    const built = build(manager, silent);
     await vi.waitFor(() => expect(mocks.imageAsked).toBe(true));
 
-    mocks.imageDeferred.resolve('image');
+    mocks.imageDeferred!.resolve('image');
     await built;
 
     expect(notify).toHaveBeenCalledTimes(1);
+    expect(!!(notify.mock.calls[0][0] as any).noSound).toBe(!!silent);
   });
 });

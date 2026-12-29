@@ -14,6 +14,12 @@ const {frameBuildOptions, rendererBuildOptions, sandboxBuildOptions} =
 export const ISOLATION_POLICY = 'isolate-and-credentialless';
 const ISOLATE_QUERY = /[?&]isolate=1(&|$)/;
 
+export function widgetIsolationMiddleware(req, res, next) {
+  // Set before any later middleware can end the response (the preview's static index.html does).
+  if(ISOLATE_QUERY.test(req.url || '')) res.setHeader('Document-Isolation-Policy', ISOLATION_POLICY);
+  next();
+}
+
 /**
  * The popup suites' servers aim widget-sandbox's attack corpus, written for a canary on 127.0.0.1:9999, at their
  * checkout's canary (TWEB_WIDGET_CANARY, its port: playwright.popups.config.ts), so two checkouts' runs never share one.
@@ -99,9 +105,12 @@ export function widgetSandboxBundlesPlugin(rootDir) {
 /** The parts of widget-sandbox's own Vite plugin that tweb needs, without its COEP headers (they would break third-party frames); `?isolate=1` gives a page `Document-Isolation-Policy` for the `sab` debug transport */
 export default function widgetSandboxPlugin(rootDir) {
   const packageRoot = path.join(rootDir, 'src/vendor/widget-sandbox');
+  // it runs in a worker and frames of its own, which an open widget keeps
+  const isOfEngine = (file) => file.startsWith(packageRoot) && /\/src\/(sandbox|renderer|shared|host)\//.test(file);
 
   return [widgetSandboxQuickjsPlugin(rootDir), widgetSandboxBundlesPlugin(rootDir), {
     name: 'widget-sandbox',
+    api: {isOfEngine},
     ...(CANARY_PORT && {
       transform: {
         filter: {id: ATTACK_FIXTURE},
@@ -116,7 +125,7 @@ export default function widgetSandboxPlugin(rootDir) {
       }
     }),
     handleHotUpdate({file, server}) {
-      if(!file.startsWith(packageRoot) || !/\/src\/(sandbox|renderer|shared|host)\//.test(file)) return;
+      if(!isOfEngine(file)) return;
       for(const id of BUNDLE_IDS) {
         const mod = server.moduleGraph.getModuleById('\0' + id);
         if(mod) server.moduleGraph.invalidateModule(mod);
@@ -124,11 +133,7 @@ export default function widgetSandboxPlugin(rootDir) {
       server.ws.send({type: 'full-reload'});
     },
     configureServer(server) {
-      server.middlewares.use((req, res, next) => {
-        // Set before any later middleware can end the response (the preview's static index.html does).
-        if(ISOLATE_QUERY.test(req.url || '')) res.setHeader('Document-Isolation-Policy', ISOLATION_POLICY);
-        next();
-      });
+      server.middlewares.use(widgetIsolationMiddleware);
     }
   }];
 }

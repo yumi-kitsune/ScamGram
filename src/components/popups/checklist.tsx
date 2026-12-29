@@ -1,7 +1,7 @@
 import attachPlainMessageEditor from '@components/chat/inputEditor/plainField';
 import type {ChatInputEditor} from '@components/chat/inputEditor/types';
-import {createSignal, For, onCleanup, onMount, Show, untrack, useContext} from 'solid-js';
-import PopupElement, {createPopup, PopupContext} from '@components/popups/indexTsx';
+import {createSignal, For, onCleanup, onMount, Show, untrack} from 'solid-js';
+import PopupElement, {createPopup, usePopupContext} from '@components/popups/indexTsx';
 
 import Chat from '@components/chat/chat';
 import Button from '@components/buttonTsx';
@@ -10,11 +10,12 @@ import {ButtonIconTsx} from '@components/buttonIconTsx';
 import InputField from '@components/inputField';
 import Row from '@components/rowTsx';
 import Section from '@components/section';
-import {PAYMENT_REJECTED} from '@components/chat/paidMessagesInterceptor';
+import captureChatSending from '@components/chat/captureChatSending';
 import {toastNew} from '@components/toast';
 import {attachClickEvent} from '@helpers/dom/clickEvent';
 import getRichValueWithCaret from '@helpers/dom/getRichValueWithCaret';
 import {fastRaf} from '@helpers/schedulers';
+import {wrapAsyncClickHandler} from '@helpers/wrapAsyncClickHandler';
 import ListenerSetter from '@helpers/listenerSetter';
 import {I18nTsx} from '@helpers/solid/i18n';
 import classNames from '@helpers/string/classNames';
@@ -32,6 +33,7 @@ export type ChecklistPopupOptions = {
 
 export default function showChecklistPopup(options: ChecklistPopupOptions): void {
   const {chat, editMessage, focusItemId, appending} = options;
+  const sending = editMessage ? undefined : captureChatSending(chat);
 
   const titleKey: LangPackKey = appending ? 'ChecklistAddTasks' :
     editMessage ? 'EditChecklist' : 'NewChecklist';
@@ -39,10 +41,10 @@ export default function showChecklistPopup(options: ChecklistPopupOptions): void
 
   type Item = {id: number, existing: boolean, field: InputField, editor: ChatInputEditor};
 
-  let openFocusField: HTMLElement;
+  let openFocusField: HTMLElement | undefined;
 
   function Inner() {
-    const context = useContext(PopupContext);
+    const context = usePopupContext();
     const middleware = untrack(() => context.middlewareHelper).get();
     const managers = untrack(() => context.managers);
     const listenerSetter = new ListenerSetter();
@@ -51,7 +53,7 @@ export default function showChecklistPopup(options: ChecklistPopupOptions): void
 
     // The fields are built once the app config resolves, where Solid has no
     // owner left to register a cleanup with, so it is registered here.
-    let titleInputEditor: ChatInputEditor;
+    let titleInputEditor: ChatInputEditor | undefined;
     onCleanup(() => {
       titleInputEditor?.destroy();
       items().forEach((item) => item.editor.destroy());
@@ -78,12 +80,14 @@ export default function showChecklistPopup(options: ChecklistPopupOptions): void
     managers.apiManager.getAppConfig().then((appConfig) => {
       if(!middleware()) return;
 
-      const itemLengthMax = appConfig.todo_item_length_max ?? 255;
-      setMaxItems(appConfig.todo_items_max ?? 10);
+      const itemLengthMax = appConfig.todo_item_length_max ?? 64;
+      const titleLengthMax = appConfig.todo_title_length_max ?? 32;
+      setMaxItems(appConfig.todo_items_max ?? 30);
 
       const _titleInput = new InputField({
         placeholder: 'NewChecklist.TitlePlaceholder',
         name: 'title',
+        maxLength: titleLengthMax,
         canBeEdited: !appending
       });
       _titleInput.input.setAttribute('aria-label', I18n.format('NewChecklist.TitlePlaceholder', true));
@@ -92,7 +96,7 @@ export default function showChecklistPopup(options: ChecklistPopupOptions): void
 
       const updateConfirmButton = () => {
         const ok = (() => {
-          if(!_titleInput.value) return false;
+          if(!_titleInput.value || (!appending && !_titleInput.isValid())) return false;
           let items$ = items();
           if(appending) {
             items$ = items$.filter((v) => !v.existing);
@@ -101,7 +105,7 @@ export default function showChecklistPopup(options: ChecklistPopupOptions): void
           if(items$.length === 0) return false;
           return items$.every((v) => {
             const val = v.field.value.trim();
-            return val.length > 0 && val.length <= itemLengthMax;
+            return val.length > 0 && [...val].length <= itemLengthMax;
           });
         })();
 
@@ -153,15 +157,16 @@ export default function showChecklistPopup(options: ChecklistPopupOptions): void
         updateConfirmButton();
       };
 
-      handleConfirm = async() => {
-        if(!editMessage && chat.input.isEphemeralComposerMode()) {
+      handleConfirm = wrapAsyncClickHandler(async() => {
+        if(sending?.getInput()?.isEphemeralComposerMode()) {
           toastNew({langPackKey: 'Ephemeral.UnsupportedContent'});
           return;
         }
 
-        let promise: Promise<any>;
+        let promise: Promise<any> | undefined;
         if(appending) {
-          const maxId = editMessage?.media.todo.list.reduce((max, item) => Math.max(max, item.id), 0) ?? 0;
+          if(!editMessage?.mid) return;
+          const maxId = editMessage.media.todo.list.reduce((max, item) => Math.max(max, item.id), 0);
           const newItems = items().filter((v) => !v.existing);
 
           promise = managers.appMessagesManager.appendTodo({
@@ -218,12 +223,8 @@ export default function showChecklistPopup(options: ChecklistPopupOptions): void
               newMedia: inputMedia
             });
           } else {
-            const sendingParams = chat.getMessageSendingParams();
-
-            const preparedPaymentResult = await chat.input.paidMessageInterceptor.prepareStarsForPayment(1);
-            if(preparedPaymentResult === PAYMENT_REJECTED) return;
-
-            sendingParams.confirmedPaymentResult = preparedPaymentResult;
+            const sendingParams = await sending!.prepareParams(() => context.destroyed);
+            if(!sendingParams) return;
 
             context.hide();
 
@@ -232,11 +233,12 @@ export default function showChecklistPopup(options: ChecklistPopupOptions): void
               inputMedia
             });
 
-            if(chat.input.helperType === 'reply') {
-              chat.input.clearHelper();
+            const input = sending!.getInput();
+            if(input?.helperType === 'reply') {
+              input.clearHelper();
             }
 
-            chat.input.onMessageSent(false, false);
+            input?.onMessageSent(false, false);
           }
         }
 
@@ -250,14 +252,19 @@ export default function showChecklistPopup(options: ChecklistPopupOptions): void
             toastNew({langPackKey: 'Error.AnError'});
           });
         }
-      };
+      });
 
       if(editMessage) {
         _titleInput.setValueSilently(editMessage.media.todo.title, true);
         for(const item of editMessage.media.todo.list) {
           addItem(item);
         }
-        if(appending) addItem();
+        if(appending) {
+          addItem();
+        } else {
+          // * a title over the limit keeps Save off: the field says so at once
+          _titleInput.simulateInputEvent();
+        }
       } else {
         addItem();
       }
@@ -268,7 +275,7 @@ export default function showChecklistPopup(options: ChecklistPopupOptions): void
     onMount(() => {
       attachClickEvent(btnConfirmEl, () => {
         handleConfirm?.();
-      }, {listenerSetter});
+      }, {listenerSetter, pressOnClick: true});
       context.setBtnConfirmOnEnter(btnConfirmEl);
     });
 
@@ -288,7 +295,7 @@ export default function showChecklistPopup(options: ChecklistPopupOptions): void
         <PopupElement.Scrollable>
           <Show when={titleInput()}>
             <Section noShadow noDelimiter>
-              {titleInput().container}
+              {titleInput()?.container}
             </Section>
             <Section name="Checklist">
               <For each={items()}>

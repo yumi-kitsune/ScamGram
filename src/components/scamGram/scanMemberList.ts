@@ -9,8 +9,8 @@ import type {AppManagers} from '@lib/managers';
 import {loadScamIndex, subscribeScamIndex} from '@lib/scamGram/index';
 import {getMemberScanPriority, loadMemberScan, rankScannedMembers, type ScannedMember} from '@lib/scamGram/memberScan';
 import {formatMemberScanReport} from '@lib/scamGram/memberScanReport';
-import mountScanReport from './scanReport';
-import './scanMemberList.scss';
+import mountScanReport from '@components/scamGram/scanReport';
+import '@components/scamGram/scanMemberList.scss';
 
 type Participant = ChatParticipant | ChannelParticipant;
 
@@ -29,20 +29,22 @@ export default class ScanMemberList extends SortedUserList {
     const status = document.createElement('span');
     status.setAttribute('role', 'status');
     bar.append(button, status);
-    this.list.parentElement.before(bar);
+    this.list.parentElement?.before(bar);
 
-    let session: ReturnType<Middleware['create']>;
-    let scanned: Map<PeerId, ScannedMember>;
+    let session: ReturnType<Middleware['create']> | undefined;
+    let scanned: Map<PeerId, ScannedMember> | undefined;
     const nativeIndex = this.getIndex;
     this.getIndex = async(element) => {
       const presence = await nativeIndex(element);
       if(!session) return presence;
       const id = element.id;
       const member = scanned?.get(id);
+      const participant = participants.get(id) ?? member?.participant;
+      if(!participant) return presence;
       const flags = apiManagerProxy.getUser(id.toUserId())?.pFlags;
       const priority = getMemberScanPriority({
         peerId: id,
-        participant: participants.get(id) ?? member?.participant,
+        participant,
         telegramScam: flags ? !!flags.scam : !!member?.telegramScam,
         contact: flags ? !!flags.contact : !!member?.contact
       });

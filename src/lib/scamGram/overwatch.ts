@@ -5,9 +5,9 @@ import rootScope from '@lib/rootScope';
 import {mountOverwatchAlert} from '@components/scamGram/overwatchAlert';
 // Keep Address available in open tabs after Pages replaces the previous build's files.
 import {addressOverwatchAlert, type OverwatchReplyError} from '@components/scamGram/overwatchReply';
-import {getScamTopicId, isScamIndexLive, loadScamIndex} from './index';
-import {subscribeOverwatchEvents, type OverwatchEvent} from './overwatchEvents';
-import {hasOverwatchPair, sameOverwatchAlert, type OverwatchAction, type OverwatchAlert, type OverwatchState} from './overwatchState';
+import {getScamTopicId, isScamIndexLive, loadScamIndex} from '@lib/scamGram/index';
+import {subscribeOverwatchEvents, type OverwatchEvent} from '@lib/scamGram/overwatchEvents';
+import {hasOverwatchPair, sameOverwatchAlert, type OverwatchAction, type OverwatchAlert, type OverwatchState} from '@lib/scamGram/overwatchState';
 
 type AccountWatch = {
   session: AccountSession,
@@ -20,10 +20,10 @@ type AccountWatch = {
   error?: OverwatchReplyError
 };
 
-let active: AccountWatch;
-let changes: BroadcastChannel;
+let active: AccountWatch | undefined;
+let changes: BroadcastChannel | undefined;
 const listeners = new Set<() => void>();
-const current = (watch: AccountWatch) => !!watch && active === watch && !isSessionLeaving(watch.session);
+const current = (watch?: AccountWatch): watch is AccountWatch => !!watch && active === watch && !isSessionLeaving(watch.session);
 
 export function getOverwatchSettings() {
   return active?.state && {enabled: !!active.state.since};
@@ -47,7 +47,7 @@ function present(watch: AccountWatch) {
     () => void handle(watch, alert, true), () => void handle(watch, alert, false));
 }
 
-async function apply(watch: AccountWatch, action: OverwatchAction) {
+async function apply(watch: AccountWatch | undefined, action: OverwatchAction) {
   if(!current(watch)) return;
   const state = await watch.managers.scamGramOverwatch.update(action);
   if(!current(watch) || state.revision <= (watch.state?.revision ?? -1)) return;
@@ -76,11 +76,12 @@ export function resetOverwatchSeen() {
 
 async function receive(watch: AccountWatch, event: OverwatchEvent) {
   if(!watch.state) await watch.ready;
-  const since = watch.state?.since;
-  if(!current(watch) || !since || event.date < Math.floor(since / 1000) || hasOverwatchPair(watch.state, event)) return;
+  const {state} = watch;
+  if(!current(watch) || !state?.since || event.date < Math.floor(state.since / 1000) || hasOverwatchPair(state, event)) return;
+  const {since} = state;
   if(!isScamIndexLive()) await loadScamIndex();
   const topicId = getScamTopicId(event.userId);
-  if(current(watch) && watch.state.since === since && topicId) {
+  if(current(watch) && watch.state?.since === since && topicId) {
     await apply(watch, {type: 'enqueue', since, alert: {...event, topicId}});
   }
 }
@@ -91,7 +92,8 @@ function listen(watch: AccountWatch) {
 
 async function handle(watch: AccountWatch, alert: OverwatchAlert, address: boolean) {
   const since = watch.state?.since;
-  const pending = () => current(watch) && !!since && watch.state.since === since && sameOverwatchAlert(watch.state.pending[0], alert);
+  if(!since) return;
+  const pending = () => current(watch) && watch.state?.since === since && sameOverwatchAlert(watch.state.pending[0], alert);
   if(watch.busy || !pending()) return;
   watch.busy = true;
   watch.error = undefined;
@@ -135,7 +137,10 @@ export function startOverwatch() {
   };
   const open = () => {
     clear();
-    const watch: AccountWatch = {session: getAccountSession(), managers: bindManagersToSession(rootScope.managers)};
+    // Locking also fires account_switched, with the session ended until unlock.
+    const session = getAccountSession();
+    if(isSessionLeaving(session)) return;
+    const watch: AccountWatch = {session, managers: bindManagersToSession(rootScope.managers)};
     active = watch;
     listen(watch);
     watch.ready = apply(watch, {type: 'read'}).catch(console.warn);

@@ -1,7 +1,10 @@
 import {createRoot, createSignal} from 'solid-js';
+import type {LangPackKey} from '@lib/langPack';
 import generated from './generated';
-import {A11Y_ONLY_ENTRIES, NON_NAVIGABLE_SECTIONS, WALLET_ENTRIES} from './openers';
+import {A11Y_ONLY_ENTRIES, NON_NAVIGABLE_SECTIONS, SEND_BY_ENTER_ENTRY, SEND_SHORTCUT_ENTRY, WALLET_ENTRIES} from './openers';
 import Modes from '@config/modes';
+import {IS_MOBILE} from '@environment/userAgent';
+import {HAS_SEND_BY_ENTER} from '@helpers/dom/isSendShortcutPressed';
 import {isWalletReleased} from '@lib/wallet/release';
 import type {
   GeneratedSettingsEntry,
@@ -23,7 +26,7 @@ let links: GeneratedSettingsLink[] = [];
 
 const chainOf = (sectionId: string) => {
   const chain: string[] = [];
-  for(let current = sectionId; current; current = allSections.get(current)?.parentId) {
+  for(let current: string | undefined = sectionId; current; current = allSections.get(current)?.parentId) {
     if(chain.includes(current)) break;
     chain.unshift(current);
   }
@@ -39,6 +42,8 @@ const load = (data: GeneratedSettingsSearchData) => {
   );
   entries = data.entries.filter((entry) => sections.has(entry.sectionId) &&
     (Modes.a11y || !A11Y_ONLY_ENTRIES.has(entry.id)) &&
+    (HAS_SEND_BY_ENTER || entry.id !== SEND_BY_ENTER_ENTRY) &&
+    (!IS_MOBILE || entry.id !== SEND_SHORTCUT_ENTRY) &&
     (isWalletReleased() || !WALLET_ENTRIES.has(entry.id)));
   links = data.links.filter((link) => sections.has(link.sectionId));
 };
@@ -65,8 +70,8 @@ export const getSectionPathKeys = (sectionId: string, includeSelf = true) => {
   const path = includeSelf ? chain : chain.slice(0, -1);
   return path
   .filter((id) => id !== ROOT_SECTION_ID)
-  .map((id) => sections.get(id).titleLangKey)
-  .filter(Boolean);
+  .map((id) => sections.get(id)?.titleLangKey)
+  .filter((key): key is LangPackKey => Boolean(key));
 };
 
 export const getSectionDepth = (sectionId: string) => getSectionChain(sectionId).length;

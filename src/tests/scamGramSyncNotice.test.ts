@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {IDBFactory} from 'fake-indexeddb';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {checkSyncNotice} from '@components/scamGram/syncNotice';
@@ -22,12 +23,12 @@ describe('the upstream update notice', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
     await Promise.all([checkSyncNotice(), checkSyncNotice()]);
     expect(document.querySelectorAll('.scamgram-sync-notice')).toHaveLength(1);
-    expect(notice().textContent).toContain('may be out of date');
+    expect(notice()?.textContent).toContain('may be out of date');
     expect(fetchStatus).toHaveBeenCalledWith(
       'https://raw.githubusercontent.com/yumi-kitsune/ScamGram/scamgram-sync-status/status.json',
       expect.objectContaining({credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store'})
     );
-    notice().querySelector('button').click();
+    notice()!.querySelector('button')!.click();
     expect(notice()).toBeNull();
     clock.mockReturnValue(start + 7 * 86400000 - 1);
     await checkSyncNotice();

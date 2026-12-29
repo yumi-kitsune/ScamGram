@@ -23,23 +23,25 @@ import noop from '@helpers/noop';
 import deferredPromise from '@helpers/cancellablePromise';
 import pause from '@helpers/schedulers/pause';
 import {getFloodWaitTime} from '@appManagers/utils/getFloodWaitTime';
+import getServerMessageId from '@appManagers/utils/messageId/getServerMessageId';
 import type {FulfilledReservedStars} from '@lib/rootScope';
 
 type UpdatesState = {
   pendingPtsUpdates: (Update & {pts: number, pts_count: number})[],
-  pendingSeqUpdates?: {[seq: number]: {seq: number, date: number, updates: any[]}},
+  pendingSeqUpdates?: {[seq: number]: {seq: number, date?: number, updates: any[]}},
   syncPending: {
     seqAwaiting?: number,
     ptsAwaiting?: boolean,
     timeout: number
-  },
-  syncLoading: Promise<void>,
+  } | null,
+  syncLoading: Promise<void> | null,
   syncProgressTime?: number,
+  /** came while a difference was on its way, which may have been made before them */
+  postponedUpdates?: Update[],
 
   seq?: number,
   pts?: number,
   date?: number,
-  lastPtsUpdateTime?: number,
   lastDifferenceTime?: number
 };
 
@@ -54,12 +56,24 @@ type StreamedMessageDraftDifferenceState = {
 };
 
 const SYNC_DELAY = 6;
+/** Have no pts of their own, and what waits for them waits for good: a call, a message just scheduled, an own vote */
+const APPLIED_DURING_SYNC: Set<Update['_']> = new Set([
+  'updateMessageID',
+  'updatePhoneCall',
+  'updatePhoneCallSignalingData',
+  'updateNewScheduledMessage',
+  'updateDeleteScheduledMessages',
+  'updateMessagePoll'
+]);
 
 /** Spent by silence, not by total time: a long catch-up that keeps delivering pages extends the wait, a request hanging on a dead connection runs it out */
 const SYNC_MAX_SILENCE = 10e3;
 
 const SYNC_RETRY_MIN = 1;
 const SYNC_RETRY_MAX = 64;
+
+/** The same request would be refused, or answered with what this client cannot read, on every try */
+const isDifferenceUnusable = ({type}: ApiError) => type === 'NETWORK_RESULT_UNREADABLE' || type === 'PERSISTENT_TIMESTAMP_INVALID';
 
 class ApiUpdatesManager {
   public updatesState: UpdatesState = {
@@ -75,7 +89,7 @@ class ApiUpdatesManager {
   private changelogVersions: Set<string> = new Set();
   private initialSynced = deferredPromise<void>();
   private syncRetryDelay = SYNC_RETRY_MIN;
-  private differenceRetry: number;
+  private differenceRetry: number | undefined;
 
   private subscriptions: {[channelId: ChatId]: {count: number, interval?: number}} = {};
 
@@ -110,6 +124,10 @@ class ApiUpdatesManager {
 
   private popPendingSeqUpdate() {
     const state = this.updatesState;
+    if(state.seq === undefined || !state.pendingSeqUpdates) {
+      return false;
+    }
+
     const nextSeq = state.seq + 1;
     const pendingUpdatesData = state.pendingSeqUpdates[nextSeq];
     if(!pendingUpdatesData) {
@@ -122,10 +140,12 @@ class ApiUpdatesManager {
     }
 
     state.seq = pendingUpdatesData.seq;
-    if(pendingUpdatesData.date && state.date < pendingUpdatesData.date) {
+    if(pendingUpdatesData.date && state.date !== undefined && state.date < pendingUpdatesData.date) {
       state.date = pendingUpdatesData.date;
     }
-    delete state.pendingSeqUpdates[nextSeq];
+    if(state.pendingSeqUpdates) {
+      delete state.pendingSeqUpdates[nextSeq];
+    }
 
     if(!this.popPendingSeqUpdate() &&
       state.syncPending?.seqAwaiting &&
@@ -140,9 +160,9 @@ class ApiUpdatesManager {
     return true;
   }
 
-  private popPendingPtsUpdate(channelId: ChatId) {
+  private popPendingPtsUpdate(channelId?: ChatId) {
     const curState = channelId ? this.getChannelState(channelId) : this.updatesState;
-    if(!curState.pendingPtsUpdates.length) {
+    if(!curState.pendingPtsUpdates.length || curState.pts === undefined) {
       return false;
     }
 
@@ -150,9 +170,10 @@ class ApiUpdatesManager {
     // steps went past) goes as one coming now would (processUpdate; tdesktop's PtsWaiter::updated): a counted one has
     // nothing left to fill (taken as a step still to make, it took the state back to its own pts), one of no count (a read
     // marker) is applied with no step of its own
+    const statePts = curState.pts;
     const passed: typeof curState.pendingPtsUpdates = [];
     curState.pendingPtsUpdates = curState.pendingPtsUpdates.filter((update) => {
-      if(update.pts > curState.pts) {
+      if(update.pts > statePts) {
         return true;
       }
 
@@ -175,10 +196,11 @@ class ApiUpdatesManager {
     let curPts = curState.pts;
     let goodPts = 0;
     let goodIndex = 0;
-    let countedPts: number, countedCounts: Set<number>;
+    let countedPts: number | undefined;
+    let countedCounts: Set<number> | undefined;
     for(let i = 0, length = curState.pendingPtsUpdates.length; i < length; ++i) {
       const update = curState.pendingPtsUpdates[i];
-      if(update.pts !== countedPts) {
+      if(update.pts !== countedPts || !countedCounts) {
         countedPts = update.pts;
         countedCounts = new Set();
       }
@@ -315,15 +337,15 @@ class ApiUpdatesManager {
   };
 
   /** @param reservationId the stars held back for the payment in the tab that confirmed it: only that tab lets them go */
-  public processPaidMessageUpdate(options: {paidStars: number, reservationId: string}) {
-    this.settlePaidStars(options.paidStars, options.reservationId, options.paidStars);
+  public processPaidMessageUpdate(options: {paidStars?: number, reservationId?: string}) {
+    this.settlePaidStars(options.paidStars ?? 0, options.reservationId, options.paidStars ?? 0);
   }
 
   public releaseReservedStars(reservationId: string, stars: number) {
     this.settlePaidStars(0, reservationId, stars);
   }
 
-  private settlePaidStars(spentStars: number, reservationId: string, reservedStars: number) {
+  private settlePaidStars(spentStars: number, reservationId: string | undefined, reservedStars: number) {
     if(!spentStars && !(reservationId && reservedStars)) {
       return;
     }
@@ -386,17 +408,18 @@ class ApiUpdatesManager {
     this.clearStatePendingSync(updatesState);
 
     const promise = this.apiManager.invokeApi('updates.getDifference', {
-      pts: updatesState.pts,
+      pts: updatesState.pts ?? 0,
       pts_total_limit: first ? 1200 : undefined,
-      date: updatesState.date,
+      date: updatesState.date ?? 0,
       qts: -1
     }, {
       timeout: 0x7fffffff
     }).catch((err: ApiError): Promise<UpdatesDifference.updatesDifferenceTooLong> => {
       // a difference this client cannot read is the same one on every try, and the updates after it wait
       // for it for good: go on from where the server is now, as from a difference too long
-      if(err.type !== 'NETWORK_RESULT_UNREADABLE') throw err;
-      log.error('unreadable difference, skipping to the current state');
+      // (tdlib does the same for a pts the server says is not its own)
+      if(!isDifferenceUnusable(err)) throw err;
+      log.error('unusable difference, skipping to the current state', err.type);
       return this.apiManager.invokeApi('updates.getState', {}, {noErrorBox: true})
       .then((state) => ({_: 'updates.differenceTooLong', pts: state.pts}));
     }).then((differenceResult) => {
@@ -444,10 +467,11 @@ class ApiUpdatesManager {
           this.saveUpdate({
             _: 'updateNewMessage',
             message: apiMessage,
-            pts: updatesState.pts,
+            pts: updatesState.pts ?? 0,
             pts_count: 0
           });
         });
+        this.dialogsStorage.applyResponseTopics(differenceResult.topics, differenceResult.new_messages);
         const nextState = differenceResult._ === 'updates.difference' ? differenceResult.state : differenceResult.intermediate_state;
         updatesState.seq = nextState.seq;
         updatesState.pts = nextState.pts;
@@ -510,16 +534,24 @@ class ApiUpdatesManager {
 
     this.clearStatePendingSync(channelState);
 
+    // * the difference is all in: a hint at a post it did not bring goes (tdesktop's channelDifferenceDone)
+    const clearTopMessageHint = () => {
+      const dialog = this.appMessagesManager.getDialogOnly(channelId.toPeerId(true));
+      if(dialog?.topMessageHint) {
+        this.appMessagesManager.clearChannelTopMessageHint(dialog, true);
+      }
+    };
+
     log('get', channelState.pts);
     const promise = this.apiManager.invokeApi('updates.getChannelDifference', {
       channel: this.appChatsManager.getChannelInput(channelId),
       filter: {_: 'channelMessagesFilterEmpty'},
-      pts: channelState.pts,
+      pts: channelState.pts ?? 0,
       limit: 1000
-    }, {timeout: 0x7fffffff}).catch((err: ApiError): UpdatesChannelDifference.updatesChannelDifferenceTooLong => {
-      if(err.type !== 'NETWORK_RESULT_UNREADABLE') throw err;
-      log.error('unreadable channel difference, reloading the channel');
-      return {_: 'updates.channelDifferenceTooLong', pFlags: {}, dialog: undefined, messages: [], chats: [], users: []};
+    }, {timeout: 0x7fffffff}).catch((err: ApiError): Pick<UpdatesChannelDifference.updatesChannelDifferenceTooLong, '_'> => {
+      if(!isDifferenceUnusable(err)) throw err;
+      log.error('unusable channel difference, reloading the channel', err.type);
+      return {_: 'updates.channelDifferenceTooLong'};
     }).then((differenceResult) => {
       log('diff result', differenceResult)
       channelState.pts = 'pts' in differenceResult ? differenceResult.pts : undefined;
@@ -528,6 +560,10 @@ class ApiUpdatesManager {
       if(differenceResult._ === 'updates.channelDifferenceEmpty') {
         log('apply channel empty diff', differenceResult);
         this.reconcileStreamedMessageDraftState(streamedDraftState);
+        if(differenceResult.pFlags.final) {
+          clearTopMessageHint();
+        }
+
         return;
       }
 
@@ -535,6 +571,10 @@ class ApiUpdatesManager {
         log('channel diff too long', differenceResult);
         this.reconcileStreamedMessageDraftState(streamedDraftState);
         delete this.channelStates[channelId];
+
+        if('messages' in differenceResult) {
+          this.dialogsStorage.applyResponseTopics(differenceResult.topics, differenceResult.messages, channelId);
+        }
 
         this.saveUpdate({_: 'updateChannelReload', channel_id: channelId});
         return;
@@ -559,10 +599,11 @@ class ApiUpdatesManager {
         this.saveUpdate({
           _: 'updateNewChannelMessage',
           message: apiMessage,
-          pts: channelState.pts,
+          pts: channelState.pts ?? differenceResult.pts,
           pts_count: 0
         });
       });
+      this.dialogsStorage.applyResponseTopics(differenceResult.topics, differenceResult.new_messages, channelId);
       log('apply channel diff', channelState.pts);
 
       if(differenceResult._ === 'updates.channelDifference' &&
@@ -570,6 +611,7 @@ class ApiUpdatesManager {
         return this.getChannelDifference(channelId, streamedDraftState);
       } else {
         this.reconcileStreamedMessageDraftState(streamedDraftState);
+        clearTopMessageHint();
         log('finished channel get diff');
       }
     });
@@ -598,7 +640,7 @@ class ApiUpdatesManager {
     this.rootScope.dispatchEvent('state_cleared');
   }
 
-  private setDifferencePromise(state: UpdatesState, promise: UpdatesState['syncLoading'], channelId?: ChatId) {
+  private setDifferencePromise(state: UpdatesState, promise: Promise<void>, channelId?: ChatId) {
     state.syncLoading = promise;
     state.syncProgressTime = Date.now();
     !channelId && this.rootScope.dispatchEvent('state_synchronizing');
@@ -611,9 +653,31 @@ class ApiUpdatesManager {
         this.clearDifferenceRetry();
         this.rootScope.dispatchEvent('state_synchronized');
       }
+
+      this.applyPostponedUpdates(state, channelId);
     }, () => {
       state.syncLoading = null;
     });
+  }
+
+  /** As ones coming now: those the difference brought are duplicates by their pts, a gap asks for another difference (tdlib's postponed_pts_updates_) */
+  private applyPostponedUpdates(state: UpdatesState, channelId?: ChatId) {
+    // * local updates taken meanwhile wait among the pending ones
+    const updates = [...state.pendingPtsUpdates, ...(state.postponedUpdates || [])];
+    state.pendingPtsUpdates = [];
+    state.postponedUpdates = undefined;
+
+    // * a channel whose difference was too long is loaded anew, with a state of its own
+    if(!channelId || this.channelStates[channelId] === state) {
+      updates.forEach((update) => {
+        // * the count left is that of its own pts (tdesktop's applyInboxReadUpdate)
+        if(update._ === 'updateReadChannelInbox' && state.pts !== undefined && update.pts < state.pts) {
+          delete (update as Partial<typeof update>).still_unread_count;
+        }
+
+        this.processUpdate(update);
+      });
+    }
   }
 
   /** A refused difference is asked for again rather than waiting for the next update to find the gap. The latest refusal decides when: a flood wait or sign out that came meanwhile replaces the retry already asked for, and a signed out account asks for nothing */
@@ -658,7 +722,7 @@ class ApiUpdatesManager {
 
   public getChannelState(channelId: ChatId, pts?: number) {
     if(this.channelStates[channelId] === undefined) {
-      this.addChannelState(channelId, pts);
+      this.addChannelState(channelId, pts ?? 0);
     }
 
     return this.channelStates[channelId];
@@ -671,7 +735,7 @@ class ApiUpdatesManager {
     }
 
     const channelId = peerId?.isAnyChat() && this.appPeersManager.isChannel(peerId) ? peerId.toChatId() : undefined;
-    const channelState = channelId && this.channelStates[channelId];
+    const channelState = channelId ? this.channelStates[channelId] : undefined;
     if(channelState?.syncLoading) {
       states.push(channelState);
     }
@@ -703,9 +767,14 @@ class ApiUpdatesManager {
         break;
       }
 
-      const syncPromise = states.length === 1 ?
-        states[0].syncLoading :
-        Promise.all(states.map((state) => state.syncLoading)).then(noop);
+      const syncPromises = states.map((state) => state.syncLoading).filter((p): p is Promise<void> => !!p);
+      if(!syncPromises.length) {
+        break;
+      }
+
+      const syncPromise = syncPromises.length === 1 ?
+        syncPromises[0] :
+        Promise.all(syncPromises).then(noop);
 
       await Promise.race([syncPromise.catch(noop), pause(patience)]);
     }
@@ -729,11 +798,13 @@ class ApiUpdatesManager {
     seq: number,
     seqStart: number
   }> & Parameters<ApiUpdatesManager['processUpdateMessage']>[1] = {}) {
-    let channelId: ChatId;
+    let channelId: ChatId | undefined;
     switch(update._) {
       case 'updateNewChannelMessage':
       case 'updateEditChannelMessage':
-        channelId = this.appPeersManager.getPeerId(update.message.peer_id).toChatId();
+        if(update.message.peer_id) {
+          channelId = this.appPeersManager.getPeerId(update.message.peer_id).toChatId();
+        }
         break;
       // a widget's state in a channel's pts sequence, if the server ever sends it there (it edits the post instead)
       case 'updateMessageWidgetData':
@@ -741,6 +812,8 @@ class ApiUpdatesManager {
         break;
       case 'updateChannelTooLong':
         channelId = update.channel_id;
+        // before the state checks: the chat list takes it at once, whether the difference is asked for now or not
+        this.appMessagesManager.applyChannelTopMessageHint(update);
         if(!(channelId in this.channelStates)) {
           return false;
         }
@@ -766,21 +839,32 @@ class ApiUpdatesManager {
       // a sent message's id has no pts or seq of its own and no difference brings it again, while the
       // message may come through its channel's state, which is not syncing: it is kept anyway (tdesktop's
       // feedMessageIds). The state is left for the difference to move
-      if(update._ === 'updateMessageID') {
+      if(APPLIED_DURING_SYNC.has(update._)) {
         this.saveUpdate(update);
+      } else if(pts || (update._ === 'updateChannelTooLong' && !curState.postponedUpdates?.some((postponed) => postponed._ === update._ && !postponed.pts))) {
+        (curState.postponedUpdates ??= []).push(update);
       }
 
-      log('ignoring update, sync loading');
+      log('postponing update, sync loading');
       return false;
     } else if(curState.syncLoading) {
       log('ignoring syncLoading');
+
+      // * a channel read further here meanwhile is not read back by what waits, which still tells of a gap by its pts
+      if(update._ === 'updateReadChannelInbox') {
+        curState.postponedUpdates?.forEach((postponed) => {
+          if(postponed._ === update._ && getServerMessageId(postponed.max_id) < getServerMessageId(update.max_id)) {
+            postponed.max_id = update.max_id;
+            delete (postponed as Partial<typeof postponed>).still_unread_count;
+          }
+        });
+      }
     }
 
     if(update._ === 'updateChannelTooLong') {
-      if(!curState.lastPtsUpdateTime ||
-          curState.lastPtsUpdateTime < (Date.now() - SYNC_DELAY)) {
+      if(!update.pts || curState.pts === undefined || curState.pts < update.pts) {
         log.warn('channel too long, get diff');
-        this.getChannelDifference(channelId);
+        this.getChannelDifference(update.channel_id);
       }
       return false;
     }
@@ -817,62 +901,66 @@ class ApiUpdatesManager {
       return false;
     }
 
-    let popPts: boolean;
-    let popSeq: boolean;
+    let popPts: boolean | undefined;
+    let popSeq: boolean | undefined;
 
     if(pts) {
-      const newPts = curState.pts + (pts_count || 0);
-      if(newPts < pts) {
-        log.warn('pts hole', curState, update, channelId && this.appChatsManager.getChat(channelId));
-        curState.pendingPtsUpdates.push(update as Update.updateNewMessage);
-        if(!curState.syncPending && !curState.syncLoading) {
-          curState.syncPending = {
-            timeout: ctx.setTimeout(() => {
-              curState.syncPending = null;
+      if(curState.pts !== undefined) {
+        const newPts = curState.pts + (pts_count || 0);
+        if(newPts < pts) {
+          log.warn('pts hole', curState, update, channelId && this.appChatsManager.getChat(channelId));
+          curState.pendingPtsUpdates.push(update as Update.updateNewMessage);
+          if(!curState.syncPending && !curState.syncLoading) {
+            curState.syncPending = {
+              timeout: ctx.setTimeout(() => {
+                curState.syncPending = null;
 
-              if(curState.syncLoading) {
-                return;
-              }
+                if(curState.syncLoading) {
+                  return;
+                }
 
-              if(channelId) {
-                this.getChannelDifference(channelId);
-              } else {
-                this.getDifference();
-              }
-            }, SYNC_DELAY)
-          };
+                if(channelId) {
+                  this.getChannelDifference(channelId);
+                } else {
+                  this.getDifference();
+                }
+              }, SYNC_DELAY)
+            };
+          }
+
+          if(curState.syncPending) {
+            curState.syncPending.ptsAwaiting = true;
+          }
+
+          return false;
         }
 
-        if(curState.syncPending) {
-          curState.syncPending.ptsAwaiting = true;
+        if(pts > curState.pts) {
+          curState.pts = pts;
+          popPts = true;
+        } else if(pts_count) {
+          log.warn('duplicate update', update);
+          return false;
         }
-
-        return false;
-      }
-
-      if(pts > curState.pts) {
-        curState.pts = pts;
-        popPts = true;
-
-        curState.lastPtsUpdateTime = Date.now();
       } else if(pts_count) {
         log.warn('duplicate update', update);
         return false;
       }
 
-      if(channelId && options.date && this.updatesState.date < options.date) {
+      if(channelId && options.date && this.updatesState.date !== undefined && this.updatesState.date < options.date) {
         this.updatesState.date = options.date;
       }
-    } else if(!channelId && options.seq > 0) {
+    } else if(!channelId && options.seq && options.seq > 0) {
       const seq = options.seq;
       const seqStart = options.seqStart || seq;
 
-      if(seqStart !== curState.seq + 1) {
+      if(curState.seq !== undefined && seqStart !== curState.seq + 1) {
         if(seqStart > curState.seq) {
           log.warn('seq hole', curState, curState.syncPending?.seqAwaiting);
 
-          curState.pendingSeqUpdates[seqStart] ??= {seq, date: options.date, updates: []};
-          curState.pendingSeqUpdates[seqStart].updates.push(update);
+          const pendingSeqUpdates = curState.pendingSeqUpdates ??= {};
+          pendingSeqUpdates[seqStart] ??= {seq, date: options.date, updates: []};
+          pendingSeqUpdates[seqStart].updates.push(update);
 
           if(!curState.syncPending) {
             curState.syncPending = {
@@ -898,7 +986,7 @@ class ApiUpdatesManager {
 
       if(curState.seq !== seq) {
         curState.seq = seq;
-        if(options.date && curState.date < options.date) {
+        if(options.date && curState.date !== undefined && curState.date < options.date) {
           curState.date = options.date;
         }
 
@@ -1044,7 +1132,7 @@ class ApiUpdatesManager {
           type: 'local',
           pFlags: {},
           inbox_date: tsNow(true),
-          media: undefined
+          media: {_: 'messageMediaEmpty'}
         };
 
         this.processLocalUpdate(update);
@@ -1102,6 +1190,7 @@ class ApiUpdatesManager {
 
         this.updatesState.syncLoading = getState().then(() => {
           this.updatesState.syncLoading = null;
+          this.applyPostponedUpdates(this.updatesState);
         });
       } else {
         Object.assign(this.updatesState, state);

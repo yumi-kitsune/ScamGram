@@ -5,13 +5,16 @@ import ControlsHover from '@helpers/dom/controlsHover';
 import findUpClassName from '@helpers/dom/findUpClassName';
 import {addFullScreenListener, cancelFullScreen, isFullScreen, requestFullScreen} from '@helpers/dom/fullScreen';
 import safePlay from '@helpers/dom/safePlay';
+import toggleDisability from '@helpers/dom/toggleDisability';
 import MovablePanel, {IS_MOVABLE_PANEL} from '@helpers/movablePanel';
 import onMediaLoad from '@helpers/onMediaLoad';
 import themeController from '@helpers/themeController';
 import classNames from '@helpers/string/classNames';
 import ListenerSetter from '@helpers/listenerSetter';
 import CallInstance from '@lib/calls/callInstance';
+import getHangUpReason from '@lib/calls/helpers/getHangUpReason';
 import ConferenceInviteInstance from '@lib/calls/conferenceInviteInstance';
+import isScreenPickCancelled from '@lib/calls/helpers/isScreenPickCancelled';
 import CALL_STATE from '@lib/calls/callState';
 import callsController from '@lib/calls/callsController';
 import groupCallsController from '@lib/calls/groupCallsController';
@@ -54,6 +57,7 @@ type GradientStateKey = keyof typeof GRADIENT_COLORS;
 
 const className = 'call';
 
+const BUSY_SHOWN_TIME = 2000;
 const MIN_WIDTH = 400;
 const MIN_HEIGHT = 580;
 
@@ -78,8 +82,8 @@ function showConferenceInPlaceOf(instance: CallInstance) {
   }
 
   const listenerSetter = new ListenerSetter();
-  let shown: GroupCallInstance;
-  const show = (conference: GroupCallInstance | undefined) => {
+  let shown: GroupCallInstance | undefined;
+  const show = (conference: GroupCallInstance | null | undefined) => {
     if(conference && conference !== shown && !conference.isClosing) {
       shown = conference;
       hotReloadGuard.showOngoingCall?.(conference);
@@ -131,17 +135,18 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
   let description: CallDescriptionElement;
   let microphoneIcon: GroupCallMicrophoneIconMini;
   let mutedIcon: GroupCallMicrophoneIconMini;
+  let btnSettings: HTMLButtonElement;
   let btnFullScreen: HTMLButtonElement;
   let btnExitFullScreen: HTMLButtonElement;
 
   let movablePanel: MovablePanel;
   let controlsHover: ControlsHover;
 
-  let gradientRenderers: Record<GradientStateKey, ChatBackgroundGradientRenderer>;
+  let gradientRenderers: Record<GradientStateKey, ChatBackgroundGradientRenderer> | undefined;
   let gradientCanvases: Record<GradientStateKey, HTMLCanvasElement>;
   let gradientCancels: Partial<Record<GradientStateKey, () => void>> = {};
   let gradientState: GradientStateKey = 'connecting';
-  let gradientHideTimeout: number;
+  let gradientHideTimeout: number | undefined;
 
   const videoContainers: {
     input?: HTMLElement,
@@ -214,6 +219,7 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
       try {
         await action();
       } catch(err) {
+        if(errorKey === 'ConferenceCall.Media.ScreenError' && isScreenPickCancelled(err)) return;
         console.error('P2P call control action failed', err);
         toastNew({langPackKey: errorKey});
       } finally {
@@ -227,6 +233,7 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
       const isSmall = container.classList.contains('small');
       if(isSmall) {
         const video = container.querySelector('video');
+        if(!video) return;
         const popupWidth = movablePanel.state;
         const MAX_WIDTH_PX = 240;
         const MAX_HEIGHT_PX = 240;
@@ -263,8 +270,10 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
       }
 
       const big = Object.values(videoContainers).find((container) => !container.classList.contains('small'));
-      big.classList.add('small');
-      big.style.cssText = container.style.cssText;
+      if(big) {
+        big.classList.add('small');
+        big.style.cssText = container.style.cssText;
+      }
       container.classList.remove('small');
       container.style.cssText = '';
 
@@ -280,7 +289,10 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
   };
 
   function Inner() {
+    // a hot update opens the popup again with no close before it
+    if(import.meta.hot) onCleanup(release);
     const context = useContext(PopupContext);
+    if(!context) throw new Error('PopupContext is required');
     const middleware = untrack(() => context.middlewareHelper).get();
     const listenerSetter = new ListenerSetter();
 
@@ -325,6 +337,7 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
       return name;
     };
     const requestFingerprint = () => {
+      if(!callInstance) return;
       fingerprintRequested = true;
       const onEmojis = (emojis: readonly string[]) => {
         if(gradientRenderers) {
@@ -423,8 +436,8 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
       }
     };
 
-    if(!inviteInstance) {
-      const btnSettings = ButtonIcon('settings_filled');
+    if(callInstance) {
+      btnSettings = ButtonIcon('settings_filled');
       attachClickEvent(btnSettings, () => {
         showCallSettingsPopup({mode: 'p2p', instance: callInstance});
       }, {listenerSetter});
@@ -439,7 +452,7 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
       }
     }
 
-    let partyStates: HTMLElement;
+    let partyStates: HTMLElement | undefined;
     let weakNetworkNotice: CallNotice;
     let mutedNotice: CallNotice;
     let lowBatteryNotice: CallNotice;
@@ -496,6 +509,7 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
 
     const [addPeopleBusy, setAddPeopleBusy] = createSignal(false);
     const onAddPeopleClick = () => {
+      if(!callInstance) return;
       setAddPeopleBusy(true);
       runControlAction(() => addPeopleToCall(callInstance), 'Error.AnError', () => setAddPeopleBusy(false));
     };
@@ -508,8 +522,8 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
       });
     }
 
-    let firstButtonsRow: HTMLElement;
-    if(!inviteInstance) {
+    let firstButtonsRow: HTMLElement | undefined;
+    if(callInstance) {
       microphoneIcon = new GroupCallMicrophoneIconMini(true, true, 36);
 
       firstButtonsRow = (
@@ -531,6 +545,7 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
               icon="sharescreen_filled"
               active={sharingScreen()}
               pressed={sharingScreen()}
+              disabled={isClosed()}
               busy={mediaBusy()}
               onClick={() => onMediaClick(() => callInstance.toggleScreenSharing(), 'ConferenceCall.Media.ScreenError')}
             />
@@ -539,6 +554,7 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
             class={className}
             label={isMuted() ? 'VoipUnmute' : 'Call.Mute'}
             active={muteFilled()}
+            disabled={isClosed()}
             onClick={() => runControlAction(() => callInstance.toggleMuted(), 'ConferenceCall.Media.MicrophoneError')}
           >
             {microphoneIcon.container}
@@ -564,10 +580,10 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
           label={declineLabel()}
           icon="endcall_filled"
           color="red"
-          onClick={() => runControlAction(
-            () => inviteInstance ?
-              inviteInstance.hangUp() :
-              callInstance.hangUp('phoneCallDiscardReasonHangup'),
+          onClick={() => isClosed() ? context.hide() : runControlAction(
+            () => instance instanceof ConferenceInviteInstance ?
+              instance.hangUp() :
+              instance.hangUp(getHangUpReason(instance)),
             'Error.AnError'
           )}
         />
@@ -584,7 +600,7 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
     ) as HTMLElement;
 
     const updateSignal = () => {
-      if(callInstance.isClosing) {
+      if(!callInstance || callInstance.isClosing) {
         return;
       }
 
@@ -597,6 +613,7 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
       setGradientState(isConnected ? (isWeak ? 'weak' : 'active') : 'connecting');
     };
 
+    let busyTimeout: number | undefined;
     const updateInstance = () => {
       const {connectionState} = instance;
       if(connectionState === CALL_STATE.CLOSED) {
@@ -606,11 +623,20 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
 
         setIsClosed(true);
 
+        // * closed at once, the panel would leave only a tone to say why (iOS keeps it as long)
+        if(callInstance?.isOutgoing && callInstance.discardReason?._ === 'phoneCallDiscardReasonBusy') {
+          description.update(callInstance);
+          setDeclineLabel('Call.Close');
+          toggleDisability(btnSettings, true);
+          busyTimeout ??= window.setTimeout(() => context.hide(), BUSY_SHOWN_TIME);
+          return;
+        }
+
         context.hide();
         return;
       }
 
-      if(inviteInstance) {
+      if(!callInstance) {
         const isPending = connectionState === CALL_STATE.PENDING;
         setDeclineLabel(isPending ? 'Call.Decline' : 'Call.End');
         setCanAccept(isPending);
@@ -717,7 +743,7 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
 
     if(inviteInstance) {
       listenerSetter.add(inviteInstance)('state', updateInstance);
-    } else {
+    } else if(callInstance) {
       listenerSetter.add(callInstance)('state', updateInstance);
       listenerSetter.add(callInstance)('mediaState', updateInstance);
       listenerSetter.add(callInstance)('signalBars', updateSignal);
@@ -733,7 +759,7 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
         movableOptions: {
           minWidth: MIN_WIDTH,
           minHeight: MIN_HEIGHT,
-          element: context.element,
+          element: context.element!,
           verifyTouchTarget: (e) => {
             const target = e.target;
             if(findUpClassName(target, 'call-button') ||
@@ -769,6 +795,7 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
     });
 
     onCleanup(() => {
+      clearTimeout(busyTimeout);
       listenerSetter.removeAll();
       // * the duration ticks no more, the call going on: detached with the listeners gone, as an update in the
       // * popup's fade-out would start it again
@@ -805,7 +832,10 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
     );
   }
 
-  const onClose = () => {
+  let released = false;
+  const release = () => {
+    if(released) return;
+    released = true;
     shownInstances.delete(instance);
 
     if(movablePanel) {
@@ -828,7 +858,9 @@ export default function showCallPopup(instance: AnyCallInstance, options: {
       renderer.cleanup();
     }
     gradientRenderers = undefined;
-
+  };
+  const onClose = () => {
+    release();
     options.onClose?.();
   };
 

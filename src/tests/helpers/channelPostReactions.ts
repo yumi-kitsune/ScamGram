@@ -2,13 +2,14 @@ import '@helpers/peerIdPolyfill';
 import {AppReactionsManager} from '@appManagers/appReactionsManager';
 import getPeerId from '@appManagers/utils/peers/getPeerId';
 import {Message, MessageReactions, Peer, Reaction, ReactionCount, Update} from '@layer';
+import {makeTimeManager} from '@/tests/helpers/deviceClock';
 import {chosenCount, like} from '@/tests/helpers/reactions';
 
 export {like, heart} from '@/tests/helpers/reactions';
 
 export function chosenOf(reactions: MessageReactions) {
   return (reactions?.results || [])
-  .filter((reactionCount) => reactionCount.chosen_order >= 0)
+  .filter((reactionCount) => reactionCount.chosen_order !== undefined && reactionCount.chosen_order >= 0)
   .map((reactionCount) => [(reactionCount.reaction as Reaction.reactionEmoji).emoticon, reactionCount.count]);
 }
 
@@ -30,12 +31,13 @@ export default function makeChannelPostReactions(limit: number, results: Reactio
   const manager = new AppReactionsManager() as any;
   Object.assign(manager, {
     apiManager: {getLimit: () => Promise.resolve(limit)},
+    timeManager: makeTimeManager(0),
     getPaidReactionPrivacy: () => ({_: 'paidReactionPrivacyDefault'}),
     appMessagesManager: {
       isEphemeralMessage: () => false,
       isEphemeralMessageId: () => false,
       getMessageByPeer: () => message,
-      generateFromId: (): Peer => undefined
+      generateFromId: (): Peer | undefined => undefined
     },
     appPeersManager: {
       peerId: (1 as UserId).toPeerId(false),

@@ -3,7 +3,7 @@ import {getMiddleware} from '@helpers/middleware';
 import {addressOverwatchAlert} from '@components/scamGram/overwatchReply';
 
 const {im, session} = vi.hoisted(() => ({
-  im: {setInnerPeer: vi.fn(), chat: undefined as ReturnType<typeof chatFixture>},
+  im: {setInnerPeer: vi.fn(), chat: {} as ReturnType<typeof chatFixture>},
   session: {leaving: false}
 }));
 vi.mock('@lib/solidjs/hotReloadGuardProvider', () => ({hotReloadGuard: {appImManager: im}}));
@@ -25,7 +25,7 @@ function chatFixture() {
   return {
     ...target, input, middlewareHelper: getMiddleware(), setMessageId: vi.fn(), message,
     managers: {
-      appMessagesManager: {reloadMessage: vi.fn(async() => message), isMessageKnownUnavailable: vi.fn()},
+      appMessagesManager: {reloadMessage: vi.fn(async(): Promise<typeof message | undefined> => message), isMessageKnownUnavailable: vi.fn()},
       appDraftsManager: {getDraft: vi.fn()}
     }
   };

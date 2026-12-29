@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {parseScamFeed, SCAM_FEED_URL} from '@lib/scamGram/feed';
 
 const first = '5191234567';

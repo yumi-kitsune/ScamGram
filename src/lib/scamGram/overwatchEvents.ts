@@ -34,8 +34,8 @@ function joinedUsers(message: Message.messageService) {
   }
 }
 
-export function getOverwatchEvents(message: MyMessage, chat: Chat, myId: PeerId): OverwatchEvent[] {
-  if(!myId || !(message.peerId < 0) || !Number.isSafeInteger(message.mid) || message.mid <= 0 ||
+export function getOverwatchEvents(message: MyMessage, chat: Chat | undefined, myId: PeerId): OverwatchEvent[] {
+  if(!myId || !message.peerId || message.peerId >= 0 || !message.mid || !Number.isSafeInteger(message.mid) || message.mid <= 0 ||
     ('deleted' in message && message.deleted) || message.pFlags.local || message.pFlags.is_outgoing || message.pFlags.post) return [];
 
   const isGroup = message.peer_id._ === 'peerChat' ||
@@ -60,7 +60,7 @@ export function subscribeOverwatchEvents(onEvent: (event: OverwatchEvent) => voi
   // The worker publishes new messages to this tab for its current account, including unopened chats.
   // Fetching older history does not emit this event.
   const onMessage = (message: MyMessage) => {
-    if(!(message.peerId < 0)) return;
+    if(!message.peerId || message.peerId >= 0) return;
     const chat = apiManagerProxy.getChat(message.peerId.toChatId());
     getOverwatchEvents(message, chat, rootScope.myId).forEach(onEvent);
   };

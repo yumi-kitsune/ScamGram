@@ -58,7 +58,7 @@ export function WalletFeeRow(props: {fee: string | undefined}) {
         <Show when={props.fee !== undefined} fallback={<span class="preloader" />}>
           <Show when={props.fee !== 'free'} fallback={i18n('WalletFeePaidByTelegram')}>
             <Show when={props.fee} fallback="—">
-              <>≈ <WalletTonAmount nanos={props.fee} /></>
+              {(fee) => <>≈ <WalletTonAmount nanos={fee()} /></>}
             </Show>
           </Show>
         </Show>
@@ -70,7 +70,9 @@ export function WalletFeeRow(props: {fee: string | undefined}) {
 
 export type WalletConfirmParams = WalletSendDraft & {
   canEncrypt?: boolean,
-  openChat?: boolean
+  openChat?: boolean,
+  /** The comment as it is edited here, always with its privacy: going back to the amount keeps both */
+  onComment?: (text: string, isPublic: boolean) => void
 };
 
 export default function WalletConfirmScreen(props: {params: WalletConfirmParams}) {
@@ -80,8 +82,8 @@ export default function WalletConfirmScreen(props: {params: WalletConfirmParams}
   const draft = props.params;
   const recipient = draft.recipient;
   const [busy, setBusy] = createSignal(false);
-  let button: HTMLElement, commentField: WalletCommentFieldHandle;
-  let revision = 0, timer: number, disposed = false;
+  let button: HTMLElement | undefined, commentField: WalletCommentFieldHandle | undefined;
+  let revision = 0, timer: number | undefined, disposed = false;
   onCleanup(() => {
     disposed = true;
     clearTimeout(timer);
@@ -89,8 +91,12 @@ export default function WalletConfirmScreen(props: {params: WalletConfirmParams}
 
   const [comment, setComment] = createSignal(draft.comment || '');
   const [encrypt, setEncrypt] = createSignal(draft.comment ? !!draft.encryptComment : true);
+  const toggleEncrypt = () => {
+    const encrypted = setEncrypt((value) => !value);
+    draft.onComment?.(comment(), !encrypted);
+  };
   // * unknown until checked: meanwhile nothing goes private and nothing claims it does (Android)
-  const [canEncrypt, setCanEncrypt] = createSignal<boolean>(draft.canEncrypt ?? (draft.encryptComment || undefined));
+  const [canEncrypt, setCanEncrypt] = createSignal<boolean | undefined>(draft.canEncrypt ?? (draft.encryptComment || undefined));
   const encryptionCheck = canEncrypt() === undefined ? canEncryptCommentTo(store, recipient) : undefined;
   encryptionCheck?.then((value) => {
     if(!disposed) setCanEncrypt(value);
@@ -147,7 +153,7 @@ export default function WalletConfirmScreen(props: {params: WalletConfirmParams}
 
     setBusy(true);
     try {
-      if(comment().trim() && encrypt() && canEncrypt() === undefined) {
+      if(comment().trim() && encrypt() && canEncrypt() === undefined && encryptionCheck) {
         const value = await waitForCommentPrivacy(encryptionCheck);
         if(disposed) return;
         if(canEncrypt() === undefined) setCanEncrypt(value);
@@ -201,10 +207,13 @@ export default function WalletConfirmScreen(props: {params: WalletConfirmParams}
 
         <WalletCommentField
           value={comment()}
-          onInput={setComment}
+          onInput={(value) => {
+            setComment(value);
+            draft.onComment?.(value, !encrypt());
+          }}
           onEnter={() => popup.pressHold?.take() !== false && send()}
           disabled={busy()}
-          lock={canEncrypt() === true ? {encrypted: encrypt(), onToggle: () => setEncrypt((value) => !value)} : undefined}
+          lock={canEncrypt() === true ? {encrypted: encrypt(), onToggle: toggleEncrypt} : undefined}
           handleRef={(handle) => commentField = handle}
         />
         <Show when={comment().trim() && (canEncrypt() !== undefined || !encrypt())}>

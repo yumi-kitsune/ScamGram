@@ -1,9 +1,10 @@
+import useSuggestedPostApproval from '@components/chat/bubbleParts/useSuggestedPostApproval';
 import {createSignal, Match, Switch} from 'solid-js';
 import {numberThousandSplitterForStars} from '@helpers/number/numberThousandSplitter';
 import {I18nTsx} from '@helpers/solid/i18n';
 import {Message} from '@layer';
-import {SUGGESTED_POST_WAIT_FOR_REWARD_HOURS} from '@appManagers/constants';
-import rootScope from '@lib/rootScope';
+import {NULL_PEER_ID} from '@appManagers/constants';
+import {getPaidPostTermHours} from '@helpers/paidPostTerm';
 import defineSolidElement, {PassedProps} from '@lib/solidjs/defineSolidElement';
 import {PeerTitleTsx} from '@components/peerTitleTsx';
 import ripple from '@components/ripple';
@@ -31,17 +32,16 @@ const SuggestedPostAcceptWithTimePopupContent = defineSolidElement({
     const {commission, formattedCommission} = useFormattedCommission();
 
 
-    let isFinishing = false;
+    let button!: HTMLButtonElement;
+    const {isSending, send} = useSuggestedPostApproval('accept suggested post error', () => props.onFinish(), () => button);
 
     const onFinish = () => {
-      if(isFinishing) return;
-      isFinishing = true;
-      rootScope.managers.monoforumDialogsStorage.toggleSuggestedPostApproval({
+      if(props.message.mid === undefined) return props.onFinish();
+      void send({
         parentPeerId: props.peerId,
         messageId: props.message.mid,
         scheduleTimestamp: publishTimestamp()
       });
-      props.onFinish();
     };
 
     return <>
@@ -50,20 +50,22 @@ const SuggestedPostAcceptWithTimePopupContent = defineSolidElement({
       <div class={styles.Description}>
         <Switch>
           <Match when={props.offeredStars}>
-            <I18nTsx
-              key='SuggestedPosts.AcceptOfferDescription.ForAdminPaid'
-              args={[
-                <PeerTitleTsx peerId={props.message.fromId} />,
-                <I18nTsx key='Stars' args={[numberThousandSplitterForStars(props.offeredStars * commission())]} />,
-                formattedCommission(),
-                SUGGESTED_POST_WAIT_FOR_REWARD_HOURS + ''
-              ]}
-            />
+            {(offeredStars) => (
+              <I18nTsx
+                key='SuggestedPosts.AcceptOfferDescription.ForAdminPaid'
+                args={[
+                  <PeerTitleTsx peerId={props.message.fromId ?? NULL_PEER_ID} />,
+                  <I18nTsx key='Stars' args={[numberThousandSplitterForStars(offeredStars() * commission())]} />,
+                  formattedCommission(),
+                  getPaidPostTermHours() + ''
+                ]}
+              />
+            )}
           </Match>
           <Match when>
             <I18nTsx
               key='SuggestedPosts.AcceptOfferDescription.ForAdmin'
-              args={[<PeerTitleTsx peerId={props.message.fromId} />]}
+              args={[<PeerTitleTsx peerId={props.message.fromId ?? NULL_PEER_ID} />]}
             />
           </Match>
         </Switch>
@@ -71,18 +73,23 @@ const SuggestedPostAcceptWithTimePopupContent = defineSolidElement({
 
       <Space amount="1.5rem" />
 
-      <PublishTimeField
-        noTimeLangKey='SuggestedPosts.PublishingTime.PublishNow'
-        value={publishTimestamp()}
-        onChange={setPublishTimestamp}
-      />
+      <div inert={isSending() || undefined}>
+        <PublishTimeField
+          noTimeLangKey='SuggestedPosts.PublishingTime.PublishNow'
+          value={publishTimestamp() ?? 0}
+          onChange={setPublishTimestamp}
+        />
+      </div>
 
       <Space amount="2rem" />
 
       <button
+        ref={button}
         use:ripple
         class="btn-primary btn-color-primary btn-large"
         onClick={onFinish}
+        disabled={isSending()}
+        aria-busy={isSending()}
       >
         <I18nTsx key='SuggestedPosts.Accept' />
       </button>

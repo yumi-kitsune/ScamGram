@@ -1,9 +1,11 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import '@/tests/mocks/chatInputIntegrationUi';
 import {expect, test, vi} from 'vitest';
 import {createRoot, createSignal} from 'solid-js';
 import ChatInput from '@components/chat/input';
 import ChatRecording from '@components/chat/recording/chatRecording';
 import {followStoryReplyTarget} from '@components/stories/dictationFocus';
+import keepStoryReplies from '@components/stories/replyDrafts';
 import {toastNew} from '@components/toast';
 import {getMiddleware} from '@helpers/middleware';
 
@@ -19,7 +21,7 @@ function storyReply() {
     type: 'stories',
     peerId: {isAnyChat: () => false, toUserId: () => 1},
     middlewareHelper: getMiddleware(),
-    monoforumThreadId: undefined as PeerId,
+    monoforumThreadId: undefined as PeerId | undefined,
     canSend: vi.fn(async() => true)
   };
   const input = Object.assign(Object.create(ChatInput.prototype), {
@@ -33,6 +35,9 @@ function storyReply() {
     canSendPlain: () => true,
     isDictationAvailable: () => true,
     isInputEmpty: () => true,
+    getCurrentInputAsDraft: (): undefined => undefined,
+    setReplyTo: vi.fn(),
+    setInputValue: vi.fn(),
     updateSendBtn: vi.fn(),
     startDictation
   }) as ChatInput;
@@ -58,7 +63,8 @@ test.each([
   const [isActive, setActive] = createSignal(true);
   const [storyId, setStoryId] = createSignal(1);
   const dispose = createRoot((dispose) => {
-    followStoryReplyTarget({isActive, storyId, input: reply.input});
+    followStoryReplyTarget({isActive, input: reply.input});
+    keepStoryReplies({peerId: 1 as PeerId, storyId, input: reply.input, drafts: new Map()});
     return dispose;
   });
 

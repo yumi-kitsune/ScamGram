@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {canWriteClipboardItem, copyTextToClipboard, writeClipboardItem} from '@helpers/clipboard';
 
 class ClipboardItemMock {
@@ -58,7 +59,7 @@ describe('clipboard items', () => {
     const command = vi.fn(() => {
       const event = new Event('copy', {cancelable: true});
       Object.defineProperty(event, 'clipboardData', {value: {setData}});
-      document.activeElement.dispatchEvent(event);
+      document.activeElement!.dispatchEvent(event);
       return event.defaultPrevented;
     });
     const original = document.execCommand;

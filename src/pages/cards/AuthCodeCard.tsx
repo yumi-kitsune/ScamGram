@@ -1,6 +1,7 @@
 import {JSX, Show, createSignal, onCleanup, onMount} from 'solid-js';
 import {Dynamic} from 'solid-js/web';
 
+import isImeKeyEvent from '@helpers/dom/isImeKeyEvent';
 import Button from '@components/buttonTsx';
 import CodeInputFieldCompat from '@components/codeInputField';
 import Icon from '@components/icon';
@@ -52,6 +53,7 @@ import {
 import styles from '@/pages/authFlow.module.scss';
 import tooManyAttempts from '@/pages/tooManyAttempts';
 import whenDetached from '@helpers/dom/whenDetached';
+import wrapLeftToRight from '@helpers/dom/wrapLeftToRight';
 
 // * the card's chunk is fetched as soon as the flow heads here, a card's exit animation before this
 // * one mounts: start the sticker's own fetch with it, or it arrives after the card has opened
@@ -63,13 +65,6 @@ type Spec = Extract<CardSpec, {name: 'authCode'}>;
 
 // Match iOS's delay before resetting a login email whose wait has expired.
 const RESET_EMAIL_DUE_DELAY = 2_000;
-
-function wrapLeftToRight(text: string) {
-  const span = document.createElement('span');
-  span.dir = 'ltr';
-  span.textContent = text;
-  return span;
-}
 
 export default function AuthCodeCard(props: {spec: Spec}) {
   const {managers, navigate, toIm, isLeaving} = useAuthFlow();
@@ -111,7 +106,7 @@ export default function AuthCodeCard(props: {spec: Spec}) {
   editButton.append(Icon('edit'));
   attachClickEvent(editButton, () => {
     // * the code is not going to be typed: the server may stop delivering it (tdesktop, Android)
-    managers.appAccountManager.cancelCode(sentCode.phone_number, sentCode.phone_code_hash);
+    managers.appAccountManager.cancelCode(sentCode.phone_number ?? '', sentCode.phone_code_hash);
     navigate({name: 'signIn'});
   });
 
@@ -181,7 +176,7 @@ export default function AuthCodeCard(props: {spec: Spec}) {
     });
     textInputField.container.classList.add(styles.wordInputField);
     textInputField.input.addEventListener('keydown', (e: KeyboardEvent) => {
-      if(e.key !== 'Enter') return;
+      if(e.key !== 'Enter' || isImeKeyEvent(e)) return;
       cancelEvent(e);
       submitTextCode();
     });
@@ -205,7 +200,7 @@ export default function AuthCodeCard(props: {spec: Spec}) {
     setInputDisabled(true);
 
     const params: AuthSignIn = {
-      phone_number: sentCode.phone_number,
+      phone_number: sentCode.phone_number ?? '',
       phone_code_hash: sentCode.phone_code_hash
     };
 
@@ -225,7 +220,7 @@ export default function AuthCodeCard(props: {spec: Spec}) {
           navigate({
             name: 'signUp',
             payload: {
-              phone_number: sentCode.phone_number,
+              phone_number: sentCode.phone_number ?? '',
               phone_code_hash: sentCode.phone_code_hash
             }
           });
@@ -306,7 +301,9 @@ export default function AuthCodeCard(props: {spec: Spec}) {
       }).then(() => {});
     }
 
-    monkey = new TrackingMonkey(codeInputField ?? textInputField, stickerSize);
+    const inputField = codeInputField ?? textInputField;
+    if(!inputField) return Promise.resolve();
+    monkey = new TrackingMonkey(inputField, stickerSize);
     stickerHost.append(monkey.container);
     return monkey.load();
   }
@@ -353,7 +350,7 @@ export default function AuthCodeCard(props: {spec: Spec}) {
 
     if(resending) return;
 
-    const diff = sentCode.resend_deadline - tsNow(true);
+    const diff = (sentCode.resend_deadline ?? 0) - tsNow(true);
     if(diff > 0) {
       setResendContent(i18n(getResendPendingLangKey(sentCode.next_type), [toHHMMSS(diff)]));
       resendTimer = ctx.setTimeout(updateResend, 1000);
@@ -369,14 +366,14 @@ export default function AuthCodeCard(props: {spec: Spec}) {
     stopResendTimer();
     setResendContent(i18n('Login.Code.Resending'));
 
-    managers.appAccountManager.resendCode(sentCode.phone_number, sentCode.phone_code_hash).then((code) => {
+    managers.appAccountManager.resendCode(sentCode.phone_number ?? '', sentCode.phone_code_hash).then((code) => {
       resending = false;
 
       return continueLogin(code, {
         managers,
         navigate,
         toIm,
-        phone_number: sentCode.phone_number,
+        phone_number: sentCode.phone_number ?? '',
         phone_code_hash: sentCode.phone_code_hash,
         onSentCode: applyNewSentCode
       });
@@ -393,13 +390,13 @@ export default function AuthCodeCard(props: {spec: Spec}) {
   }
 
   function handleResetEmail() {
-    managers.appAccountManager.resetLoginEmail(sentCode.phone_number, sentCode.phone_code_hash).then((code) => {
+    managers.appAccountManager.resetLoginEmail(sentCode.phone_number ?? '', sentCode.phone_code_hash).then((code) => {
       if(isGone()) {
         return;
       }
 
       if(code._ === 'auth.sentCode') {
-        const next = withPhoneNumber(code, sentCode.phone_number);
+        const next = withPhoneNumber(code, sentCode.phone_number ?? '');
         if(next.type._ === 'auth.sentCodeTypeEmailCode') {
           // An updated email reset date only changes its countdown. Preserve the current input and resend deadline.
           next.resend_deadline = sentCode.resend_deadline;
@@ -438,7 +435,7 @@ export default function AuthCodeCard(props: {spec: Spec}) {
   let pendingEmailType: AuthSentCodeType.authSentCodeTypeEmailCode;
   const pendingEmailAnswers = latestAnswer<number>((serverTime) => {
     const type = pendingEmailType;
-    if(sentCode.type !== type || isGone()) {
+    if(sentCode.type !== type || isGone() || type.reset_pending_date == null) {
       return;
     }
 
@@ -472,13 +469,14 @@ export default function AuthCodeCard(props: {spec: Spec}) {
       return;
     }
 
-    if(type.reset_available_period != null) {
+    const resetAvailablePeriod = type.reset_available_period;
+    if(resetAvailablePeriod != null) {
       setResetEmailContent(i18n('TroubleEmail', [
         anchorCallback(() => {
           simpleConfirmation({
             titleLangKey: 'Login.ResetEmail.Title',
             descriptionLangKey: 'Login.ResetEmail.Text',
-            descriptionArgs: [wrapFormattedDuration(formatDuration(type.reset_available_period, 2))],
+            descriptionArgs: [wrapFormattedDuration(formatDuration(resetAvailablePeriod, 2))],
             button: {langKey: 'Login.ResetEmail.Title'}
           }).then(() => handleResetEmail());
         })
@@ -527,7 +525,7 @@ export default function AuthCodeCard(props: {spec: Spec}) {
       case 'auth.sentCodeTypeSmsWord':
       case 'auth.sentCodeTypeSmsPhrase': {
         const isWord = type._ === 'auth.sentCodeTypeSmsWord';
-        const phone = wrapLeftToRight(sentCode.phone_number);
+        const phone = wrapLeftToRight(sentCode.phone_number ?? '');
         if(type.beginning) {
           key = isWord ? 'Login.Code.SentSmsWordBeginning' : 'Login.Code.SentSmsPhraseBeginning';
           args = [phone, type.beginning];
@@ -571,7 +569,8 @@ export default function AuthCodeCard(props: {spec: Spec}) {
   onMount(() => {
     preloadPasswordMonkey();
     applySentCode();
-    cancelFocus = focusWhenSettled(activeInput());
+    const input = activeInput();
+    if(input) cancelFocus = focusWhenSettled(input);
   });
 
   onCleanup(() => {
@@ -586,10 +585,13 @@ export default function AuthCodeCard(props: {spec: Spec}) {
     // * while the card is still fading. It is let go once the card has left
     const leaving = monkey, leavingPlayer = player;
     monkey = player = undefined;
-    whenDetached(stickerHost.closest<HTMLElement>('.' + styles.card), () => {
+    const remove = () => {
       leaving?.remove();
       leavingPlayer?.remove();
-    });
+    };
+    const card = stickerHost.closest<HTMLElement>('.' + styles.card);
+    if(card) whenDetached(card, remove);
+    else remove();
   });
 
   return (

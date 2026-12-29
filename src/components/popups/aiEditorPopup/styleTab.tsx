@@ -3,6 +3,8 @@ import {IconTsx} from '@components/iconTsx';
 import Scrollable from '@components/scrollable2';
 import {Skeleton} from '@components/skeleton';
 import IS_TOUCH_SUPPORTED from '@environment/touchSupport';
+import Modes from '@config/modes';
+import {getMovedFocusOptions} from '@helpers/dom/focusTrap';
 import {HeightTransition} from '@helpers/solid/heightTransition';
 import {I18nTsx} from '@helpers/solid/i18n';
 import {useEdgeAutoScroll} from '@helpers/solid/useEdgeAutoScroll';
@@ -12,17 +14,16 @@ import {useObserveResize} from '@hooks/useObserveResize';
 import {useScrollPosition} from '@hooks/useScrollPosition';
 import {AiComposeTone} from '@layer';
 import {useHotReloadGuard} from '@lib/solidjs/hotReloadGuard';
-import {batch, createComputed, createEffect, createMemo, createResource, createSignal, For, onCleanup, Show, useContext} from 'solid-js';
-import {createStore, reconcile, SetStoreFunction, unwrap} from 'solid-js/store';
+import {batch, createComputed, createEffect, createMemo, createSignal, onCleanup, Show} from 'solid-js';
+import {reconcile, SetStoreFunction} from 'solid-js/store';
 import {TransitionGroup} from 'solid-transition-group';
 import {usePopupContext} from '../indexTsx';
 import styles from './bodyContent.module.scss';
-import {AiEditorPopupContext, takeSavedSendStyle, useAiEditorRequest} from './context';
+import {chooseByUser, takeSavedSendStyle, useAiEditorPopupContext, useAiEditorRequest} from './context';
 import showCreateTonePopup from './createTonePopup';
 import {CreatorLink} from './creatorLink';
 import {useMaxSavedTones} from './limits';
-import {cachedComposedMessages, CreateTone, Divider, Original, Result, Tone} from './parts';
-import track from '@helpers/solid/track';
+import {cachedComposedMessages, CreateTone, Divider, Original, Result, Tone, ToneButtons} from './parts';
 import {ComposeMessageWithAiArgs} from '@lib/appManagers/aiTonesManager';
 import {
   AiComposerPromptField,
@@ -32,30 +33,39 @@ import {
   useAiComposerPromptMaxLength
 } from './composerParts';
 import {bindManagersToSession} from '@lib/accounts/bindManagersToAccount';
-import getAiComposeToneKey from '@appManagers/utils/aiTones/getAiComposeToneKey';
+import {getAiSendStyleTab} from '@components/chat/aiSendStyles';
+import {useAiEditorTones, useKeptToneChoice} from './tones';
 
 
 export const StyleTab = () => {
   const {rootScope} = useHotReloadGuard();
   const popupContext = usePopupContext();
-  const context = useContext(AiEditorPopupContext);
+  const context = useAiEditorPopupContext();
   const {
     text: originalText,
-    initialTones,
     promptTextSignal: [promptText, setPromptText],
     primaryActionSignal: [, setPrimaryAction],
     resultTextSignal: [resultText],
     resultRichMessageSignal: [resultRichMessage]
   } = context;
 
+  // a switch by the original goes once there is a result, which has one of its own: the focus goes over to it
+  let emojifyCheckbox: HTMLElement | undefined;
+  const setEmojifyCheckbox = (element: HTMLElement) => emojifyCheckbox = element;
+  const switchEmojify = (on: boolean) => {
+    const focused = Modes.a11y && !!emojifyCheckbox && emojifyCheckbox.ownerDocument.activeElement === emojifyCheckbox;
+    chooseByUser(context, () => setEmojify(on));
+    // the original's switch is pressed inside a batch of its own: the result's one is there after it
+    if(focused) queueMicrotask(() => emojifyCheckbox?.focus(getMovedFocusOptions()));
+  };
+
   const hasArrows = !IS_TOUCH_SUPPORTED;
 
-  const savedSendStyle = takeSavedSendStyle(context, (style) => !style.translateTo && !style.proofRead);
-  let toneToSelect = !savedSendStyle?.customPrompt ? savedSendStyle?.toneNameOrId : undefined;
+  const savedSendStyle = takeSavedSendStyle(context, (style) => getAiSendStyleTab(style) === 'style');
 
   const [emojify, setEmojify] = createSignal(!!savedSendStyle?.emojify);
   const [promptPending, setPromptPending] = createSignal(false);
-  const [promptSelected, setPromptSelected] = createSignal(!!savedSendStyle?.customPrompt);
+  const [promptSelected, setPromptSelected] = createSignal(false);
   const [tonesListEl, setTonesListEl] = createSignal<HTMLDivElement>();
   const [selectedTone, setSelectedTone] = createSignal<AiComposeTone>();
 
@@ -79,10 +89,13 @@ export const StyleTab = () => {
 
   const maxSavedTones = useMaxSavedTones();
 
-  const scrollableSize = hasArrows ? useElementSize(tonesListEl) : {width: 0, height: 0};
+  const scrollableSize = hasArrows ? useElementSize(() => tonesListEl()!) : {width: 0, height: 0};
   const scrollFromStart = hasArrows ? useScrollPosition(tonesListEl, 'x') : () => 0;
   const isScrolledToStart = () => scrollFromStart() <= 1;
-  const isScrolledToEnd = () => !tonesListEl() || tonesListEl().scrollWidth - scrollFromStart() - scrollableSize.width <= 1;
+  const isScrolledToEnd = () => {
+    const el = tonesListEl();
+    return !el || el.scrollWidth - scrollFromStart() - scrollableSize.width <= 1;
+  };
 
   const fitTones = () => {
     const list = tonesListEl();
@@ -100,7 +113,7 @@ export const StyleTab = () => {
     const whole = Math.max(1, Math.floor((width - minWidth / 2) / (minWidth + gap)));
     list.style.setProperty('--tone-width', (width - whole * gap) / (whole + .5) + 'px');
   };
-  useObserveResize(tonesListEl, fitTones);
+  useObserveResize(() => tonesListEl()!, fitTones);
   createEffect(() => {
     const list = tonesListEl();
     if(!list) return;
@@ -115,28 +128,11 @@ export const StyleTab = () => {
     return peerId !== rootScope.myId ? peerId : undefined;
   });
 
-  const [tonesResource] = createResource(
-    () => initialTones ? undefined : true,
-    () => rootScope.managers.aiTonesManager.getTones(),
-    initialTones ? {initialValue: initialTones} as {} : undefined
-  );
+  const aiTones = useAiEditorTones(context);
+  const {list: tones, setList: setTones} = aiTones;
+  const keptToneChoice = useKeptToneChoice(aiTones, savedSendStyle, selectedTone, setSelectedTone);
 
-  const [tones, setTones] = createStore<AiComposeTone[]>([]);
-
-  createComputed(() => {
-    if(tonesResource.state !== 'ready') return;
-    setTones(tonesResource());
-
-    context.initialTones = unwrap(tones);
-
-    if(toneToSelect) {
-      const id = toneToSelect;
-      toneToSelect = undefined;
-      setSelectedTone(tones.find((tone) => getAiComposeToneKey(tone) === id));
-    }
-  });
-
-  const savedTones = () => tones.filter(tone => tone._ === 'aiComposeTone').length;
+  const savedTones = () => tones.filter(tone => tone._ === 'aiComposeTone' && !aiTones.isOutOfList(tone)).length;
 
   if(hasArrows) {
     useEdgeAutoScroll({
@@ -153,24 +149,22 @@ export const StyleTab = () => {
     });
   }
 
-  const onSelectTone = (tone: AiComposeTone) => {
-    batch(() => {
-      setPromptSelected(false);
-      resetAppliedPrompt();
-      if(tone === selectedTone()) setSelectedTone();
-      else setSelectedTone(tone);
-    });
-  };
+  const onSelectTone = (tone: AiComposeTone) => chooseByUser(context, () => {
+    keptToneChoice.cancel();
+    setPromptSelected(false);
+    resetAppliedPrompt();
+    if(tone === selectedTone()) setSelectedTone();
+    else setSelectedTone(tone);
+  });
 
-  const onSelectPrompt = () => {
+  const onSelectPrompt = () => chooseByUser(context, () => {
+    keptToneChoice.cancel();
     const selected = !promptSelected();
-    batch(() => {
-      setPromptSelected(selected);
-      resetAppliedPrompt();
-      setSelectedTone();
-      if(selected) setEmojify(false);
-    });
-  };
+    setPromptSelected(selected);
+    resetAppliedPrompt();
+    setSelectedTone();
+    if(selected) setEmojify(false);
+  });
 
   const onPromptInput = (value: string) => {
     setPromptText(value);
@@ -181,11 +175,6 @@ export const StyleTab = () => {
     active: promptSelected,
     onSubmit: generateWithPrompt
   });
-
-  if(savedSendStyle?.customPrompt) {
-    setPromptText(savedSendStyle.customPrompt);
-    generateWithPrompt();
-  }
 
   createEffect(() => {
     if(!promptSelected() || hasResult()) return;
@@ -198,14 +187,12 @@ export const StyleTab = () => {
     onCleanup(() => setPrimaryAction((current) => current === action ? undefined : current));
   });
 
-  const selectedToneSlugOrId = () => {
-    const localSelectedTone = selectedTone();
-    if(!localSelectedTone) return undefined;
-
-    // An edit can change the tone without changing its request key. Track its fields so the request runs again.
-    if(localSelectedTone._ === 'aiComposeTone') track(() => ({...localSelectedTone}));
-    return getAiComposeToneKey(localSelectedTone);
-  };
+  // * an edit of the chosen tone keeps its key: what it asks for is asked anew all the same
+  const [toneEdits, setToneEdits] = createSignal(0);
+  const toneRequest = createMemo(() => {
+    toneEdits();
+    return keptToneChoice.request();
+  });
 
   const [lastPrompt, setLastPrompt] = createSignal<string>();
   createComputed(() => {
@@ -214,17 +201,20 @@ export const StyleTab = () => {
   });
   useAiEditorRequest(context, () => ({
     text: originalText,
-    customPrompt: promptSelected() ? lastPrompt() : undefined,
-    toneNameOrId: selectedToneSlugOrId(),
+    // * a prompt chosen says so even before one is written: nothing of it can be kept for the chat
+    customPrompt: promptSelected() ? lastPrompt() ?? '' : undefined,
+    ...toneRequest(),
     emojify: emojify()
   }));
 
   const getToneContextMenu = (tone: AiComposeTone) => {
-    if(tone._ !== 'aiComposeTone') return undefined;
+    if(tone._ !== 'aiComposeTone' || aiTones.isOutOfList(tone)) return undefined;
 
     const isSaved = !tone.pFlags.creator;
 
-    const onEdit = useEditTone({tone, tones, setTones});
+    const onEdit = useEditTone({tone, tones, setTones, onEdited: () => {
+      if(tone === selectedTone()) setToneEdits((edits) => edits + 1);
+    }});
     const onShare = useShareTone({tone});
     const onDelete = useDeleteTone({tone, isSaved, setTones});
 
@@ -249,19 +239,9 @@ export const StyleTab = () => {
                 selected={promptSelected()}
                 onClick={onSelectPrompt}
               />
-              <Show when={tonesResource.state === 'ready'}>
+              <Show when={aiTones.state() === 'ready'}>
                 <>
-                  <For each={tones}>
-                    {(tone) => (
-                      <Tone
-                        docId={tone.emoji_id}
-                        name={tone.title}
-                        selected={tone === selectedTone()}
-                        onClick={[onSelectTone, tone]}
-                        withContextMenu={getToneContextMenu(tone)}
-                      />
-                    )}
-                  </For>
+                  <ToneButtons tones={tones} chosen={selectedTone()} onChoose={onSelectTone} contextMenu={getToneContextMenu} />
                   <Show when={savedTones() < maxSavedTones()}>
                     <CreateTone
                       onCreate={(createdTone) => {
@@ -272,7 +252,7 @@ export const StyleTab = () => {
                   </Show>
                 </>
               </Show>
-              <Show when={tonesResource.state === 'pending'}>
+              <Show when={aiTones.state() === 'pending'}>
                 {[1, 2, 3, 4].map(() => (
                   <div class={styles.toneSkeleton}>
                     <Skeleton.Div class={styles.toneSkeletonIcon} secondary></Skeleton.Div>
@@ -328,20 +308,22 @@ export const StyleTab = () => {
             <Original
               isAppearing={false}
               text={originalText}
+              emojifyRef={setEmojifyCheckbox}
               onEmojify={!emojify() && !selectedTone() && !promptSelected() ?
-                () => setEmojify(true) :
+                () => switchEmojify(true) :
                 undefined}
             />
             <Show when={emojify() || selectedTone() || appliedPrompt()}>
               <Divider />
               <Result
                 emojify={emojify()}
-                onEmojify={() => setEmojify(!emojify())}
+                emojifyRef={setEmojifyCheckbox}
+                onEmojify={() => switchEmojify(!emojify())}
                 onPendingChange={setPromptPending}
                 composeMessageWithAiArgs={{
                   text: originalText,
                   customPrompt: appliedPrompt(),
-                  toneNameOrId: selectedToneSlugOrId(),
+                  ...toneRequest(),
                   emojify: emojify()
                 }}
               />
@@ -373,12 +355,14 @@ type UseEditToneArgs = {
   tone: AiComposeTone.aiComposeTone;
   tones: AiComposeTone[];
   setTones: SetStoreFunction<AiComposeTone[]>;
+  onEdited: () => void;
 };
 
 const useEditTone = ({
   tone,
   tones,
-  setTones
+  setTones,
+  onEdited
 }: UseEditToneArgs) => {
   const {rootScope, HotReloadGuard} = useHotReloadGuard();
 
@@ -402,8 +386,12 @@ const useEditTone = ({
         for(const [key] of cachedComposedMessages) {
           try {
             const keyData = JSON.parse(key) as ComposeMessageWithAiArgs;
-            if(keyData.toneNameOrId.toString() === tone.id.toString()) cachedComposedMessages.delete(key);
+            if(keyData.toneNameOrId?.toString() === tone.id.toString()) cachedComposedMessages.delete(key);
           } catch{}
+        }
+
+        if(!updatedTone) {
+          throw new Error('Tone not found');
         }
 
         const prevTone = tones.find(t => t._ === 'aiComposeTone' && t.id.toString() === tone.id.toString());
@@ -416,6 +404,7 @@ const useEditTone = ({
           ]);
           setTones(0, reconcile(updatedTone));
         });
+        onEdited();
       }
     })
   };

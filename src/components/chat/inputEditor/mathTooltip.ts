@@ -1,5 +1,6 @@
 import ButtonIcon from '@components/buttonIcon';
 import I18n from '@lib/langPack';
+import isImeKeyEvent from '@helpers/dom/isImeKeyEvent';
 import tooltipController from '@helpers/tooltipController';
 import {
   CHAT_INPUT_MATH_MODE_REQUEST_EVENT,
@@ -19,7 +20,7 @@ type ActiveMathTooltip = {
   close: () => void
 };
 
-let activeMathTooltip: ActiveMathTooltip;
+let activeMathTooltip: ActiveMathTooltip | undefined;
 
 export default function attachChatInputMathTooltip(options: MathTooltipOptions) {
   let closeTooltip: () => void;
@@ -184,6 +185,7 @@ export default function attachChatInputMathTooltip(options: MathTooltipOptions) 
       updateInputOverflow();
     };
     const onInputKeyDown = (event: KeyboardEvent) => {
+      if(isImeKeyEvent(event)) return;
       if(event.key === 'Enter') {
         event.preventDefault();
         event.stopPropagation();
@@ -266,7 +268,7 @@ export default function attachChatInputMathTooltip(options: MathTooltipOptions) 
   options.anchor.addEventListener('click', onClick);
   return () => {
     options.anchor.removeEventListener('click', onClick);
-    if(activeMathTooltip?.anchor === options.anchor) {
+    if(activeMathTooltip && activeMathTooltip.anchor === options.anchor) {
       activeMathTooltip.close();
     }
   };

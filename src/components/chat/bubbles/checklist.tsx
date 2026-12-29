@@ -10,6 +10,7 @@ import Modes from '@config/modes';
 import cancelEvent from '@helpers/dom/cancelEvent';
 import rootScope from '@lib/rootScope';
 import Chat from '@components/chat/chat';
+import {isHistoryMessage} from '@components/chat/chatType';
 import {AvatarNewTsx} from '@components/avatarNew';
 import classNames from '@helpers/string/classNames';
 import {PeerTitleTsx} from '@components/peerTitleTsx';
@@ -61,9 +62,11 @@ export function ChecklistBubble(props: {
   }, {defer: true}))
 
   const isGroupChecklist = checklist.todo.pFlags.others_can_complete
-  const isReadonly = props.message.fwd_from || !props.out && !isGroupChecklist;
+  const isInHistory = isHistoryMessage(props.chat.type, props.message);
+  const isReadonly = !isInHistory || props.message.fwd_from || !props.out && !isGroupChecklist;
 
   async function handleClick(id: number) {
+    if(!isInHistory) return;
     const managers = bindManagersToSession(rootScope.managers);
     if(props.message.fwd_from) {
       toastNew({
@@ -83,7 +86,12 @@ export function ChecklistBubble(props: {
     }
 
     if(!rootScope.premium) {
-      hotReloadGuard.showPremiumPopup();
+      hotReloadGuard.showPremiumPopup({feature: 'todo'});
+      return;
+    }
+
+    const mid = props.message.mid;
+    if(mid === undefined) {
       return;
     }
 
@@ -91,7 +99,7 @@ export function ChecklistBubble(props: {
 
     managers.appMessagesManager.updateTodo({
       peerId: props.chat.peerId,
-      mid: props.message.mid,
+      mid,
       taskId: id,
       action: wasCompleted ? 'uncomplete' : 'complete'
     })
@@ -100,7 +108,7 @@ export function ChecklistBubble(props: {
   return (
     <div class={styles.wrap}>
       <ConfettiContainer ref={confetti} class={styles.confetti} />
-      <div class={styles.title}>
+      <div class={styles.title} dir="auto">
         {wrapEmojiTextWithEntities(checklist.todo.title)}
       </div>
       <I18nTsx
@@ -177,7 +185,7 @@ export function ChecklistBubble(props: {
                   </div>
                 )}
                 <div class={styles.itemTitle}>
-                  <span class={styles.itemTitleText}>{wrapEmojiTextWithEntities(item.title)}</span>
+                  <span class={styles.itemTitleText} dir="auto">{wrapEmojiTextWithEntities(item.title)}</span>
                   <Show when={isGroupChecklist && completionsById()[item.id]} keyed>
                     {(it) => (
                       <PeerTitleTsx

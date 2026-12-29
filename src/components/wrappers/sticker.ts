@@ -10,6 +10,7 @@ import {attachClickEvent} from '@helpers/dom/clickEvent';
 import {hasMediaSpoiler} from '@components/wrappers/mediaSpoiler';
 import createVideo from '@helpers/dom/createVideo';
 import isDocumentRTL from '@helpers/dom/isDocumentRTL';
+import playStillVideoOnce from '@helpers/dom/playStillVideoOnce';
 import renderImageFromUrl from '@helpers/dom/renderImageFromUrl';
 import {pinObjectURL} from '@helpers/objectUrl';
 import getImageFromStrippedThumb from '@helpers/getImageFromStrippedThumb';
@@ -18,6 +19,7 @@ import makeError from '@helpers/makeError';
 import {makeMediaSize} from '@helpers/mediaSize';
 import mediaSizes from '@helpers/mediaSizes';
 import {Middleware} from '@helpers/middleware';
+import {KEPT_IN_MEMORY} from '@helpers/canvas/onCanvasRestored';
 import {isSavingLottiePreview, saveLottiePreview, saveLottiePreviewFromPlayer} from '@helpers/saveLottiePreview';
 import sequentialDom from '@helpers/sequentialDom';
 import {DocumentAttribute, PhotoSize, VideoSize} from '@layer';
@@ -146,11 +148,6 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
     loop = false;
   }
 
-  let cacheContext: ThumbCache;
-  const getCacheContext = (type: string = cacheContext?.type) => {
-    return cacheContext = apiManagerProxy.getCacheContext(doc, type);
-  };
-
   const isAnimated = !asStatic && (stickerType === StickerType.Lottie || stickerType === StickerType.WebM);
 
   const effectThumb = getStickerEffectThumb(doc);
@@ -168,12 +165,15 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
     });
   }
 
-  if(asStatic && stickerType !== StickerType.Static) {
-    const thumb = choosePhotoSize(doc, width, height, false) as PhotoSize.photoSize;
-    getCacheContext(thumb.type);
-  } else {
-    getCacheContext(fullThumb?.type);
-  }
+  let cacheContext = apiManagerProxy.getCacheContext(
+    doc,
+    asStatic && stickerType !== StickerType.Static ?
+      (choosePhotoSize(doc, width, height, false) as PhotoSize.photoSize).type :
+      fullThumb?.type
+  );
+  const getCacheContext = (type?: string) => {
+    return cacheContext = apiManagerProxy.getCacheContext(doc, type ?? cacheContext.type);
+  };
 
   const customEmojiAttribute = doc.attributes.find((attribute) => attribute._ === 'documentAttributeCustomEmoji') as DocumentAttribute.documentAttributeCustomEmoji;
   if(!customEmojiAttribute || !customEmojiAttribute.pFlags.text_color) {
@@ -190,8 +190,8 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
   const lottieCachedThumb = stickerType === StickerType.Lottie || stickerType === StickerType.WebM ? apiManagerProxy.getStickerCachedThumb(doc.id, lottieCachedThumbToneIndex) : undefined;
 
   const ret = {
-    render: undefined as typeof loadPromise,
-    load: undefined as typeof load,
+    render: undefined as typeof loadPromise | undefined,
+    load: undefined as typeof load | undefined,
     width,
     height,
     downloaded
@@ -205,11 +205,9 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
     middleware,
     replacePreviousMedia: !!onlyThumb
   }));
+  const initialThumb = lottieCachedThumb || doc.thumbs?.[0];
   if(
-    (
-      doc.thumbs?.length ||
-      lottieCachedThumb
-    ) &&
+    initialThumb &&
     (
       !downloaded ||
       isThumbNeededForType ||
@@ -217,7 +215,7 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
     ) &&
     withThumb !== false
   ) {
-    let thumb = lottieCachedThumb || doc.thumbs[0];
+    let thumb = initialThumb;
 
     if('url' in thumb) {
       haveThumbCached = true;
@@ -241,7 +239,7 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
     } else if('bytes' in thumb) {
       if(thumb._ === 'photoPathSize') {
         if(!thumb.bytes.length) {
-          thumb = doc.thumbs.find((t) => (t as PhotoSize.photoStrippedSize).bytes?.length) || thumb;
+          thumb = doc.thumbs?.find((t) => (t as PhotoSize.photoStrippedSize).bytes?.length) || thumb;
         }
 
         const {svg} = createSvgFromBytes((thumb as PhotoSize.photoStrippedSize).bytes, doc.w, doc.h);
@@ -348,7 +346,9 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
       }
 
       const animation = await lottieLoader.loadAnimationWorker({
-        ...getPlayerOwnership((div as HTMLElement[])[0], middleware, loadStickerMiddleware),
+        ...(middleware || loadStickerMiddleware ?
+          getPlayerOwnership((div as HTMLElement[])[0], (middleware || loadStickerMiddleware)!, loadStickerMiddleware) :
+          {container: (div as HTMLElement[])[0], sync: false, middleware}),
         loop,
         autoplay: play,
         animationData: blob,
@@ -368,7 +368,7 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
 
       if(typeof(textColor) === 'function') {
         createRoot((dispose) => {
-          middleware.onClean(dispose);
+          middleware?.onClean(dispose);
           createEffect(
             on(
               textColor,
@@ -402,9 +402,7 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
           saveLottiePreviewFromPlayer(doc, animation, lottieCachedThumbToneIndex);
         }
 
-        if(willHaveLock) {
-          setLockColor();
-        }
+        setLockColor?.();
 
         if(!isCustomEmoji) {
           // animation.canvas/animation.offscreen must be read HERE, at dispatch time:
@@ -426,8 +424,8 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
         const {videoWidth, videoHeight} = video;
         const ratio = videoWidth / videoHeight;
 
-        let w = width * window.devicePixelRatio;
-        let h = height * window.devicePixelRatio;
+        let w = (width ?? videoWidth) * window.devicePixelRatio;
+        let h = (height ?? videoHeight) * window.devicePixelRatio;
         if(ratio < 1) {
           w = h * ratio;
         } else {
@@ -438,9 +436,11 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
           const canvas = document.createElement('canvas');
           canvas.width = w;
           canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          saveLottiePreview(doc, canvas, toneIndex);
+          const ctx = canvas.getContext('2d', KEPT_IN_MEMORY);
+          if(ctx) {
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            saveLottiePreview(doc, canvas, toneIndex);
+          }
         }
       };
 
@@ -463,7 +463,7 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
 
       // The emoji renderer observes its elements itself and is cleaned, not destroyed, when a pack leaves view.
       const inlineEmoji = isAnimated && isCustomEmoji && group === 'none';
-      const videoMiddleware = inlineEmoji ? middleware.create().get() : middleware;
+      const videoMiddleware = inlineEmoji ? middleware?.create().get() : middleware;
       const players: HTMLElement[] = (div as HTMLElement[]).map(() => {
         let media: HTMLElement;
         if(asStatic) {
@@ -493,7 +493,7 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
             };
 
             video.addEventListener('ended', onEnded);
-            middleware.onClean(() => {
+            middleware?.onClean(() => {
               video.removeEventListener('ended', onEnded);
             });
           } else if(loop) {
@@ -519,7 +519,8 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
       }
 
       const promise = new Promise<HTMLVideoElement[] | HTMLImageElement[]>((resolve, reject) => {
-        if(inlineEmoji) videoMiddleware.onClean(() => reject(middlewareError));
+        // a video let go of before it can play fires no event, and its load would hold a slot of the queue for good
+        if(inlineEmoji || (isAnimated && lazyLoadQueue)) videoMiddleware?.onClean(() => reject(middlewareError));
         const r = () => {
           if(middleware && !middleware()) {
             reject(middlewareError);
@@ -537,6 +538,7 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
               const isVideo = media instanceof HTMLVideoElement;
               if(isVideo) {
                 saveVideoPreview(media);
+                playStillVideoOnce(media);
               }
 
               if(isVideo && SHOULD_HANDLE_VIDEO_LEAK) {
@@ -558,7 +560,7 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
                       return render;
                     }).finally(() => {
                       sequentialDom.mutateElement(media, () => {
-                        if(middleware()) div.append(...Array.from(d.children));
+                        if(!middleware || middleware()) div.append(...Array.from(d.children));
                         media.remove();
                         reset();
                       });
@@ -572,7 +574,7 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
                 if(media.duration < 1 ||
                   media.getVideoPlaybackQuality().totalVideoFrames < 10) {
                   const detach = attachVideoLeakListeners(media);
-                  middleware?.onClean(detach);
+                  if(detach) middleware?.onClean(detach);
                 }
               }
 
@@ -606,7 +608,7 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
           };
 
           getCacheContext();
-          if(inlineEmoji) videoMiddleware.onClean(pinObjectURL(cacheContext.url));
+          if(inlineEmoji && videoMiddleware) videoMiddleware.onClean(pinObjectURL(cacheContext.url));
           (div as HTMLElement[]).forEach((div, idx) => {
             const media = players[idx];
             const loading = renderImageFromUrl(media, cacheContext.url, () => onLoad(div, media, thumbImage[idx]), useCache);
@@ -654,7 +656,7 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
       managers,
       middleware,
       isOut,
-      width,
+      width: width ?? height ?? 0,
       loadPromise,
       relativeEffect,
       loopEffect,
@@ -663,7 +665,7 @@ export default async function wrapSticker({doc, div, middleware, loadStickerMidd
     });
   }
 
-  ret.render = loadPromise as any;
+  ret.render = loadPromise;
   return ret;
 }
 
@@ -672,7 +674,7 @@ export async function fireStickerEffect({e, container, doc, managers, middleware
   container: HTMLElement,
   doc: MyDocument,
   managers: ReadingManagers,
-  middleware: Middleware,
+  middleware?: Middleware,
   isOut: boolean,
   width: number,
   loadPromise: Promise<any>,
@@ -728,7 +730,7 @@ function attachStickerEffectHandler(options: Omit<Parameters<typeof fireStickerE
     fireStickerEffect({...options, e});
   });
 
-  options.middleware.onDestroy(detach);
+  options.middleware?.onDestroy(detach);
 }
 
 export type StickerTsxExtraOptions = Omit<Parameters<typeof wrapSticker>[0], 'doc' | 'div'>;

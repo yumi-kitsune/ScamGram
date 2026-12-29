@@ -16,7 +16,7 @@ import tsNow from '@helpers/tsNow';
 import bytesToHex from '@helpers/bytes/bytesToHex';
 import {nextRandomUint, randomLong} from '@helpers/random';
 import {BotCommand, Chat, ChatFull, Dialog as MTDialog, DocumentAttribute, EphemeralMessage, EphemeralSendMessage, InputMedia, InputMessage, InputMessageReadMetric, InputSingleMedia, Message, MessageAction, MessageEntity, MessageFwdHeader, MessageMedia, MessageReplies, MessageReplyHeader, MessagesBotCallbackAnswer, MessagesDialogs, MessagesFilter, MessagesMessages, MethodDeclMap, PageBlock, PeerNotifySettings, PhotoSize, SendMessageAction, Update, Photo, Updates, ReplyMarkup, InputPeer, InputPhoto, InputDocument, WebPage, GeoPoint, InputChannel, InputDialogPeer, ReactionCount, MessagePeerReaction, MessagesSearchCounter, Peer, MessageReactions, Document, InputFile, Reaction, ForumTopic as MTForumTopic, MessagesForumTopics, MessagesGetReplies, MessagesGetHistory, MessagesAffectedHistory, MessagesAffectedMessages, MessagesTranscribedAudio, ReadParticipantDate, WebDocument, MessagesSearch, MessagesSearchGlobal, InputReplyTo, MessagesSendMessage, MessagesSendMedia, MessagesGetSavedHistory, MessagesSavedDialogs, SavedDialog as MTSavedDialog, User, MissingInvitee, TextWithEntities, ChannelsSearchPosts, FactCheck, MessageExtendedMedia, SponsoredMessage, MessagesSponsoredMessages, InputGroupCall, TodoItem, TodoCompletion, SearchPostsFlood, MessagesDeleteSavedHistory, ChannelsDeleteParticipantHistory, MessagesDeleteHistory, MessagesDeleteTopicHistory, RichMessage, RichText} from '@layer';
-import type {InputRichMessage} from '@layer';
+import type {InputRichMessage, StarsAmount} from '@layer';
 import {ArgumentTypes, InvokeApiOptions, Modify} from '@types';
 import {LogTypes} from '@lib/logger';
 import {ReferenceBytes, ReferenceContext} from '@lib/storages/references';
@@ -26,7 +26,7 @@ import {MyDocument} from '@appManagers/appDocsManager';
 import {MyPhoto} from '@appManagers/appPhotosManager';
 import DEBUG from '@config/debug';
 import SlicedArray, {Slice, SliceEnd} from '@helpers/slicedArray';
-import {BROADCAST_HISTORY_PAGE, CHANNEL_CUTOFF_RETRY_LIMIT, EPHEMERAL_MESSAGE_ID_OFFSET, FOLDER_ID_ALL, FOLDER_ID_ARCHIVE, GENERAL_TOPIC_ID, HIDDEN_PEER_ID, MESSAGES_ALBUM_MAX_SIZE, MUTE_UNTIL, NULL_PEER_ID, REAL_FOLDERS, REAL_FOLDER_ID, REPLIES_HIDDEN_CHANNEL_ID, REPLIES_PEER_ID, SERVICE_PEER_ID, TEST_NO_SAVED, THUMB_TYPE_FULL, TOPIC_COLORS} from '@appManagers/constants';
+import {BROADCAST_HISTORY_PAGE, CHANNEL_CUTOFF_RETRY_LIMIT, EPHEMERAL_MESSAGE_ID_OFFSET, FOLDER_ID_ALL, FOLDER_ID_ARCHIVE, GENERAL_TOPIC_ID, HIDDEN_PEER_ID, MESSAGES_ALBUM_MAX_SIZE, MUTE_UNTIL, NULL_PEER_ID, REAL_FOLDERS, REAL_FOLDER_ID, REPLIES_HIDDEN_CHANNEL_ID, REPLIES_PEER_ID, SEND_WHEN_ONLINE_TIMESTAMP, SERVICE_PEER_ID, TEST_NO_SAVED, THUMB_TYPE_FULL, TOPIC_COLORS} from '@appManagers/constants';
 import {getMiddleware} from '@helpers/middleware';
 import assumeType from '@helpers/assumeType';
 import copy from '@helpers/object/copy';
@@ -46,6 +46,7 @@ import isOwnMessage from '@appManagers/utils/messages/isOwnMessage';
 import isEphemeralMessageId from '@appManagers/utils/messageId/isEphemeralMessageId';
 import isEphemeralMessage from '@appManagers/utils/messages/isEphemeralMessage';
 import isAnchoredEphemeralMessage from '@appManagers/utils/messages/isAnchoredEphemeralMessage';
+import getPaidSuggestedPostType from '@appManagers/utils/messages/getPaidSuggestedPostType';
 import isLocalMessage from '@appManagers/utils/messages/isLocalMessage';
 import canReplyToMessage from '@appManagers/utils/messages/canReplyToMessage';
 import canReplyToEphemeralMessage from '@appManagers/utils/messages/canReplyToEphemeralMessage';
@@ -84,6 +85,7 @@ import {BroadcastEvents} from '@lib/rootScope';
 import setBooleanFlag from '@helpers/object/setBooleanFlag';
 import getMessageThreadId from '@appManagers/utils/messages/getMessageThreadId';
 import {isInMessageScope, type MessageScope, type MessageScopeFilter} from '@appManagers/utils/messages/messageDeletions';
+import getPeerThreadKey from '@appManagers/utils/messages/getPeerThreadKey';
 import getPinnedMessagesKey from '@appManagers/utils/messages/getPinnedMessagesKey';
 import callbackify from '@helpers/callbackify';
 import wrapMessageEntities from '@lib/richTextProcessor/wrapMessageEntities';
@@ -106,6 +108,7 @@ import getSearchType from '@appManagers/utils/messages/getSearchType';
 import getMainGroupedMessage from '@appManagers/utils/messages/getMainGroupedMessage';
 import getUnreadReactions from '@appManagers/utils/messages/getUnreadReactions';
 import isMentionUnread from '@appManagers/utils/messages/isMentionUnread';
+import isOwnScheduledMessage from '@appManagers/utils/messages/isOwnScheduledMessage';
 import canMessageHaveFactCheck from '@appManagers/utils/messages/canMessageHaveFactCheck';
 import PaidMessagesQueue from '@appManagers/utils/messages/paidMessagesQueue';
 import type {ConfirmedPaymentResult} from '@components/chat/paidMessagesInterceptor';
@@ -155,7 +158,7 @@ const DELIVERY_REPORTS_PER_REQUEST = 50;
 
 const SUGGESTED_POST_MIN_THRESHOLD_SECONDS = 60;
 
-export function getSuggestedPostScheduleDate(timestamp: number, serverTime: number) {
+export function getSuggestedPostScheduleDate(timestamp: number | undefined, serverTime: number) {
   return timestamp && timestamp >= serverTime + SUGGESTED_POST_MIN_THRESHOLD_SECONDS ? timestamp : undefined;
 }
 
@@ -225,9 +228,9 @@ export type PreparedRichMessageMedia = {
 
 export type HistoryStorageKey = `${HistoryStorage['type']}_${PeerId}` | `replies_${PeerId}_${number}` | `search_${PeerId}_${SearchStorageFilterKey}_${number}`;
 export type HistoryStorage = {
-  _maxId: number,
+  _maxId?: number,
   count: number | null,
-  history?: SlicedArray<number>,
+  history: SlicedArray<number>,
   searchHistory?: SlicedArray<`${PeerId}_${number}`>,
 
   readonly maxId?: number,
@@ -253,7 +256,7 @@ export type HistoryStorage = {
 };
 
 export type HistoryResult = {
-  count: number,
+  count: number | null,
   history: number[],
   isEnd: ReturnType<Slice<number>['getEnds']>,
   offsetIdOffset?: number,
@@ -307,7 +310,7 @@ export type MyInputMessagesFilter = 'inputMessagesFilterEmpty'
 
 export type PinnedStorage = Partial<{
   promise: Promise<PinnedStorage>,
-  count: number,
+  count: number | null,
   maxId: number
 }>;
 export type MessagesStorage = Map<number, Message.message | Message.messageService> & {
@@ -316,7 +319,7 @@ export type MessagesStorage = Map<number, Message.message | Message.messageServi
   key: MessagesStorageKey,
   sentFromTempId?: Map<number, number>
 };
-export type MessagesStorageType = 'scheduled' | 'history' | 'grouped' | 'logs' | 'welcome';
+export type MessagesStorageType = 'scheduled' | 'history' | 'grouped' | 'logs' | 'welcome' | 'hint';
 export type MessagesStorageKey = `${PeerId}_${MessagesStorageType}`;
 
 type PendingAfterMsg = Partial<InvokeApiOptions & {
@@ -340,7 +343,7 @@ function pendingSendKey(peerId: PeerId, threadId?: number): PendingSendKey {
 type PendingMessageDetails = {
   peerId: PeerId,
   tempId: number,
-  threadId: number,
+  threadId?: number,
   storage: MessagesStorage,
   sequential?: boolean,
 };
@@ -349,7 +352,7 @@ const processAfter = (cb: () => void) => {
   cb();
 };
 
-const isDialogToReload = (scheduled: {dialog?: Dialog}) => !!scheduled && 'dialog' in scheduled && !scheduled.dialog;
+const isDialogToReload = (scheduled?: {dialog?: Dialog}) => !!scheduled && 'dialog' in scheduled && !scheduled.dialog;
 
 const passHistoryStorageProperties: Set<keyof HistoryStorage> = new Set([
   '_maxId',
@@ -364,6 +367,8 @@ const passHistoryStorageProperties: Set<keyof HistoryStorage> = new Set([
 
 export type SuggestedPostPayload = {
   stars?: number,
+  /** the price of the post being changed when it is in TON, which only its `stars` can replace */
+  tonPrice?: StarsAmount.starsTonAmount,
   timestamp?: number,
   changeMid?: number,
   hasMedia?: boolean,
@@ -419,6 +424,7 @@ export type MessageSendingParams = Partial<{
   effect: DocId,
   confirmedPaymentResult: ConfirmedPaymentResult,
   suggestedPost: SuggestedPostPayload,
+  clearServerDraft: boolean,         // ! FOR INNER USE ONLY
   ephemeral: boolean,                // ! FOR INNER USE ONLY
   ephemeralReceiverId: UserId,       // ! FOR INNER USE ONLY
   forceOrdinary: boolean,             // ! FOR INNER USE ONLY
@@ -494,6 +500,7 @@ type LocalUpdateDeleteMessages = Update.updateDeleteMessages & {peerId?: PeerId}
 type GetUnreadMentionsOptions = {
   peerId: PeerId,
   threadId?: number,
+  monoforumThreadId?: PeerId,
   isReaction?: boolean,
   isPollVote?: boolean
 };
@@ -632,6 +639,7 @@ type EditMessageMediaArgs = {
   options?: Partial<{
     newMedia: InputMedia;
     scheduleDate: number;
+    scheduleRepeatPeriod: number;
     entities: MessageEntity[];
     isMedia: boolean;
   }> & Partial<Pick<Parameters<AppMessagesManager['sendText']>[0], 'webPage' | 'webPageOptions' | 'noWebPage' | 'invertMedia'>>
@@ -664,6 +672,7 @@ type InvokeEditMessageMediaArgs = {
   inputMedia: InputMedia;
   entities?: MessageEntity[];
   scheduleDate?: number;
+  scheduleRepeatPeriod?: number;
   invertMedia?: boolean;
 };
 
@@ -680,14 +689,14 @@ type EphemeralSendContext = {
   drop: true
 } | {
   drop: false,
-  receiverId: UserId,
+  receiverId?: UserId,
   replyTo?: InputReplyTo.inputReplyToEphemeralMessage,
   welcome?: true
 };
 
 type SendEphemeralMessageArgs = Omit<EphemeralSendMessage, 'peer' | 'receiver_id' | 'random_id'> & {
   peerId: PeerId,
-  receiverId: UserId,
+  receiverId?: UserId,
   randomId?: Long
 };
 
@@ -711,6 +720,7 @@ export class AppMessagesManager extends AppManager {
   private welcomeMessagesStorage: {[peerId: PeerId]: MessagesStorage};
   private welcomeMessagesHashes: Map<PeerId, Long>;
   private logsMessagesStorage: {[peerId: PeerId]: MessagesStorage};
+  private hintMessagesStorage: {[peerId: PeerId]: MessagesStorage};
 
   private historiesStorage: {
     [peerId: PeerId]: HistoryStorage
@@ -747,10 +757,10 @@ export class AppMessagesManager extends AppManager {
   // * by the chat too, not by the temporary id alone: two empty chats both start at 0.0001
   private tempFinalizeCallbacks: {
     [fullMid: FullMid]: {
-      [callbackName: string]: Partial<{
+      [callbackName: string]: {
         deferred: CancellablePromise<any>,
         callback: (message: MyMessage) => Promise<any>
-      }>
+      }
     }
   } = {};
 
@@ -769,9 +779,9 @@ export class AppMessagesManager extends AppManager {
     Promise<ConversationPreview>
   >();
 
-  private needSingleMessages: Map<PeerId, Map<number, CancellablePromise<Message.message | Message.messageService>>> = new Map();
-  private inFlightSingleMessages: Map<PeerId, Set<Map<number, CancellablePromise<Message.message | Message.messageService>>>> = new Map();
-  private fetchSingleMessagesPromise: Promise<void>;
+  private needSingleMessages: Map<PeerId, Map<number, CancellablePromise<Message.message | Message.messageService | undefined>>> = new Map();
+  private inFlightSingleMessages: Map<PeerId, Set<Map<number, CancellablePromise<Message.message | Message.messageService | undefined>>>> = new Map();
+  private fetchSingleMessagesPromise: Promise<void> | undefined;
   private extendedMedia: Map<PeerId, Map<number, CancellablePromise<void>>> = new Map();
   private richMessages: Map<string, Promise<RichMessage | undefined>> = new Map();
   private richMessageRefreshes: Map<string, Promise<RichMessage | undefined>> = new Map();
@@ -781,7 +791,7 @@ export class AppMessagesManager extends AppManager {
   private channelAvailableMinIdRequestGenerations: Map<PeerId, number> = new Map();
   private channelAvailableMinIdsEpoch = 0;
   private richMessageChecklistEdits: Map<string, RichMessageChecklistEdit> = new Map();
-  private todoChecklistBases: Map<string, Map<number, TodoCompletion>> = new Map();
+  private todoChecklistBases: Map<string, Map<number, TodoCompletion | undefined>> = new Map();
 
   private deletedMessages: Set<string> = new Set();
   private missingMessages: Set<string> = new Set();
@@ -791,21 +801,23 @@ export class AppMessagesManager extends AppManager {
   public migratedFromTo: {[peerId: PeerId]: PeerId} = {};
   public migratedToFrom: {[peerId: PeerId]: PeerId} = {};
 
-  private newDialogsHandlePromise: Promise<any>;
-  public newDialogsToHandle: Map<PeerId, {dialog?: Dialog, topics?: Map<number, ForumTopic>, saved?: Map<number, SavedDialog>}> = new Map();
+  private newDialogsHandlePromise: Promise<any> | undefined;
+  public newDialogsToHandle: Map<PeerId, {dialog?: Dialog, topics?: Map<number, ForumTopic | undefined>, saved?: Map<number, SavedDialog | undefined>}> = new Map();
   public newUpdatesAfterReloadToHandle: {[key: string]: Set<Update>} = {};
 
-  private notificationsHandlePromise: number;
-  private notificationsSyncPromise: Promise<void>;
+  private notificationsHandlePromise: number | undefined;
+  private notificationsSyncPromise: Promise<void> | undefined;
   private notificationsToHandle: {[key: string]: {
     fwdCount: number,
     fromId: PeerId,
     topMessage?: MyMessage,
+    /** Our own, sent at the time picked for it: apart, not to take the place of an incoming one */
+    scheduledMessage?: MyMessage,
     isInitialSync?: boolean
   }} = {};
 
-  private reloadConversationsPromise: Promise<void>;
-  private reloadConversationsPeers: Map<PeerId, {inputDialogPeer: InputDialogPeer, promise: CancellablePromise<Dialog>, sentRequest?: boolean}> = new Map();
+  private reloadConversationsPromise: Promise<void> | null | undefined;
+  private reloadConversationsPeers: Map<PeerId, {inputDialogPeer: InputDialogPeer, promise: CancellablePromise<Dialog | undefined>, sentRequest?: boolean}> = new Map();
 
   private groupedTempId = 0;
   private mediaTempId = 0;
@@ -817,7 +829,7 @@ export class AppMessagesManager extends AppManager {
   private middleware: ReturnType<typeof getMiddleware>;
 
   private unreadMentions: {[key: string]: SlicedArray<number>} = {};
-  private goToNextMentionPromises: {[key: string]: Promise<number>} = {};
+  private goToNextMentionPromises: {[key: string]: Promise<number | undefined>} = {};
 
   private batchUpdates: {
     [k in keyof BatchUpdates]?: {
@@ -842,7 +854,7 @@ export class AppMessagesManager extends AppManager {
   private reportedDeliveries: Set<string> = new Set();
   private pendingDeliveryReports: Map<PeerId, Set<number>> = new Map();
   private deliveryReportsSending: Set<PeerId> = new Set();
-  private deliveryReportsTimeout: number;
+  private deliveryReportsTimeout: number | undefined;
   private checklistBatcher: Batcher<string, TodoToggle, void>;
 
   private waitingTranscriptions: Map<string, {
@@ -866,7 +878,7 @@ export class AppMessagesManager extends AppManager {
   private streamedMessageDrafts = new StreamedMessageDrafts();
   private streamedMessageStoppableScopes = new Set<string>();
   private streamedMessageDraftTtl = STREAMED_MESSAGE_DRAFT_TTL;
-  private streamedMessageDraftTimeout: number;
+  private streamedMessageDraftTimeout: number | undefined;
 
   private gramTransferDrafts = new GramTransferDrafts();
 
@@ -884,7 +896,7 @@ export class AppMessagesManager extends AppManager {
     message: EphemeralMessage,
     deadline: number
   }>;
-  private pendingEphemeralMessagesTimeout: number;
+  private pendingEphemeralMessagesTimeout: number | undefined;
   private ephemeralCallbackTopicHints: Map<PeerId, Map<UserId, number>>;
   private pendingEphemeralRetries: Map<number, PendingEphemeralRetry>;
   private ephemeralRetryId: number;
@@ -926,7 +938,7 @@ export class AppMessagesManager extends AppManager {
       updateReadHistoryOutbox: this.onUpdateReadHistory,
       updateReadChannelInbox: this.onUpdateReadHistory,
       updateReadChannelOutbox: this.onUpdateReadHistory,
-      updateReadMonoForumInbox: this.onUpdateReadHistory,
+      updateReadMonoForumInbox: this.onUpdateReadMonoForumInbox,
       updateReadMonoForumOutbox: this.onUpdateReadHistory,
 
       updateChannelReadMessagesContents: this.onUpdateReadMessagesContents,
@@ -972,9 +984,9 @@ export class AppMessagesManager extends AppManager {
     this.rootScope.addEventListener('notify_peer_type_settings', ({key, settings}) => {
       const dialogs = this.dialogsStorage.getFolderDialogs(0).concat(this.dialogsStorage.getFolderDialogs(1)) as Dialog[];
       let filterFunc: (dialog: typeof dialogs[0]) => boolean;
-      if(key === 'notifyUsers') filterFunc = (dialog) => dialog.peerId.isUser();
-      else if(key === 'notifyBroadcasts') filterFunc = (dialog) => this.appPeersManager.isBroadcast(dialog.peerId);
-      else filterFunc = (dialog) => this.appPeersManager.isAnyGroup(dialog.peerId);
+      if(key === 'notifyUsers') filterFunc = (dialog) => !!dialog.peerId && dialog.peerId.isUser();
+      else if(key === 'notifyBroadcasts') filterFunc = (dialog) => !!dialog.peerId && this.appPeersManager.isBroadcast(dialog.peerId);
+      else filterFunc = (dialog) => !!dialog.peerId && this.appPeersManager.isAnyGroup(dialog.peerId);
 
       dialogs
       .filter(filterFunc)
@@ -987,15 +999,16 @@ export class AppMessagesManager extends AppManager {
       msgs.forEach(({peerId, mid, isScheduled}) => {
         const storage = isScheduled ? this.getScheduledMessagesStorage(peerId) : this.getHistoryMessagesStorage(peerId);
         const message = this.getMessageFromStorage(storage, mid) as Message.message;
-        if(!message) {
+        if(!message || (message.media && message.media._ !== 'messageMediaWebPage')) {
           return;
         }
 
         this.modifyMessage(message, (message) => {
+          const prevMedia = message.media as MessageMedia.messageMediaWebPage | undefined;
           message.media = {
+            ...prevMedia,
             _: 'messageMediaWebPage',
-            pFlags: {},
-            ...(message.media as MessageMedia.messageMediaWebPage || {}),
+            pFlags: prevMedia?.pFlags || {},
             webpage: this.appWebPagesManager.getCachedWebPage(id)
           };
         }, storage);
@@ -1060,7 +1073,7 @@ export class AppMessagesManager extends AppManager {
         if(message) {
           this.onMessageModification(
             message,
-            isScheduled ? this.getScheduledMessagesStorage(message.peerId) : undefined
+            isScheduled ? this.getScheduledMessagesStorage(message.peerId!) : undefined
           );
           if(!isScheduled) this.setDialogToStateIfMessageIsTop(message);
         }
@@ -1081,7 +1094,7 @@ export class AppMessagesManager extends AppManager {
     });
 
     this.rootScope.addEventListener('dialog_drop', (dialog) => {
-      if(isDialog(dialog) && !(dialog.peerId.isAnyChat() && this.appChatsManager.isNewsOnly(dialog.peerId.toChatId()))) {
+      if(isDialog(dialog) && dialog.peerId && !(dialog.peerId.isAnyChat() && this.appChatsManager.isNewsOnly(dialog.peerId.toChatId()))) {
         this.flushStoragesByPeerId(dialog.peerId);
       }
     });
@@ -1142,6 +1155,7 @@ export class AppMessagesManager extends AppManager {
     this.welcomeMessagesStorage = {};
     this.welcomeMessagesHashes = new Map();
     this.logsMessagesStorage = {};
+    this.hintMessagesStorage = {};
     this.historiesStorage = {};
     this.threadsStorage = {};
     this.searchesStorage = {};
@@ -1190,12 +1204,22 @@ export class AppMessagesManager extends AppManager {
     this.filtersStorage && this.filtersStorage.clear(init);
   };
 
-  public getInputEntities(entities: MessageEntity[]) {
+  public getInputEntities(entities?: MessageEntity[]) {
+    if(!entities?.length) {
+      return;
+    }
+
     const sendEntities = copy(entities);
     forEachReverse(sendEntities, (entity, idx, arr) => {
       if(LOCAL_ENTITIES.has(entity._)) {
         arr.splice(idx, 1);
       } else if(entity._ === 'messageEntityMentionName') {
+        // * pasted from another account: with no access hash to name the person by, only the text can go
+        if(!this.appUsersManager.getUser(entity.user_id) && entity.user_id !== this.appUsersManager.userId) {
+          arr.splice(idx, 1);
+          return;
+        }
+
         (entity as any as MessageEntity.inputMessageEntityMentionName)._ = 'inputMessageEntityMentionName';
         (entity as any as MessageEntity.inputMessageEntityMentionName).user_id = this.appUsersManager.getUserInput(entity.user_id);
       }
@@ -1225,8 +1249,8 @@ export class AppMessagesManager extends AppManager {
     if(this.isEphemeralMessage(message)) {
       this.rootScope.dispatchEvent('ephemeral_history_edit', {
         storageKey,
-        peerId: message.peerId,
-        mid: message.mid,
+        peerId: message.peerId!,
+        mid: message.mid!,
         message
       });
       return;
@@ -1234,8 +1258,8 @@ export class AppMessagesManager extends AppManager {
 
     this.rootScope.dispatchEvent('message_edit', {
       storageKey,
-      peerId: message.peerId,
-      mid: message.mid,
+      peerId: message.peerId!,
+      mid: message.mid!,
       message
     });
   }
@@ -1243,7 +1267,7 @@ export class AppMessagesManager extends AppManager {
   public getEphemeralMessage(peerId: PeerId, ephemeralId: number) {
     const mids = this.ephemeralMidsByPeerId.get(peerId);
     const mid = mids?.get(ephemeralId);
-    if(mid === undefined) {
+    if(mid === undefined || !mids) {
       return;
     }
 
@@ -1301,7 +1325,7 @@ export class AppMessagesManager extends AppManager {
   private getEphemeralSendReceiverId(message: Message.message) {
     const receiverId = message.pFlags.out ?
       message.ephemeral_receiver_id :
-      canReplyToEphemeralMessage(message) ? message.fromId.toUserId() : undefined;
+      canReplyToEphemeralMessage(message) ? message.fromId?.toUserId() : undefined;
 
     return receiverId && this.appUsersManager.getUser(receiverId)?._ === 'user' ?
       receiverId :
@@ -1315,7 +1339,7 @@ export class AppMessagesManager extends AppManager {
 
     const fullChat = this.appProfileManager.getCachedFullChat(peerId.toChatId());
     const candidates: EphemeralCommandCandidate[] = [];
-    const addCandidate = (botId: UserId, commands: BotCommand[]) => {
+    const addCandidate = (botId: UserId | undefined, commands: BotCommand[] | undefined) => {
       if(!botId || !commands?.length) {
         return;
       }
@@ -1333,7 +1357,7 @@ export class AppMessagesManager extends AppManager {
 
     const botInfos = fullChat && 'bot_info' in fullChat ? fullChat.bot_info : undefined;
     for(const botInfo of botInfos || []) {
-      addCandidate(+botInfo.user_id as UserId, botInfo.commands);
+      addCandidate(botInfo.user_id ? +botInfo.user_id as UserId : undefined, botInfo.commands);
     }
 
     const commandsByBot = this.appProfileManager.getCachedBotCommands(peerId);
@@ -1352,7 +1376,7 @@ export class AppMessagesManager extends AppManager {
     ephemeral?: boolean,
     ephemeralReceiverId?: UserId,
     welcome?: boolean
-  ): EphemeralSendContext {
+  ): EphemeralSendContext | undefined {
     if(welcome) {
       return {drop: false, receiverId: undefined, welcome: true};
     }
@@ -1373,7 +1397,7 @@ export class AppMessagesManager extends AppManager {
         undefined;
     }
 
-    let replyMessage: Message;
+    let replyMessage: Message | undefined;
     if(replyToMsgId) {
       replyMessage = this.getMessageByPeer(peerId, replyToMsgId);
     } else if(replyTo?._ === 'inputReplyToEphemeralMessage') {
@@ -1504,7 +1528,10 @@ export class AppMessagesManager extends AppManager {
       action
     });
     if(this.pendingEphemeralRetries.size > EPHEMERAL_RETRY_MAX_COUNT) {
-      this.pendingEphemeralRetries.delete(this.pendingEphemeralRetries.keys().next().value);
+      const firstKey = this.pendingEphemeralRetries.keys().next().value;
+      if(firstKey !== undefined) {
+        this.pendingEphemeralRetries.delete(firstKey);
+      }
     }
 
     this.rootScope.dispatchEvent('ephemeral_send_error', {peerId, retryId});
@@ -1689,9 +1716,12 @@ export class AppMessagesManager extends AppManager {
 
     const peerId = this.getEphemeralPeerId(message);
     const botId = this.getEphemeralBotId(message);
+    if(botId === undefined) {
+      return;
+    }
     const hints = this.ephemeralCallbackTopicHints.get(peerId);
     const threadId = hints?.get(botId);
-    if(threadId !== undefined) {
+    if(threadId !== undefined && hints) {
       hints.delete(botId);
       if(!hints.size) {
         this.ephemeralCallbackTopicHints.delete(peerId);
@@ -1723,7 +1753,9 @@ export class AppMessagesManager extends AppManager {
 
   private cancelUploadingEphemeralSend(message: Message.message) {
     message.uploadingFileName?.forEach((fileName) => this.apiFileManager.cancelDownload(fileName));
-    this.cancelPendingMessage(message.random_id);
+    if(message.random_id) {
+      this.cancelPendingMessage(message.random_id);
+    }
   }
 
   private makeLocalEphemeralMessage(message: EphemeralMessage, peerId: PeerId, id: number): Message.message {
@@ -1749,7 +1781,7 @@ export class AppMessagesManager extends AppManager {
 
   private makeEphemeralMessage(message: EphemeralMessage, localMid: number, forceMissingReply: boolean) {
     const peerId = this.getEphemeralPeerId(message);
-    let ephemeralReplyTarget: Message.message;
+    let ephemeralReplyTarget: Message.message | undefined;
     let replyTo = message.reply_to && copy(message.reply_to);
     if(replyTo?._ === 'messageReplyHeader') {
       replyTo.pFlags = {...replyTo.pFlags};
@@ -1886,7 +1918,7 @@ export class AppMessagesManager extends AppManager {
     content: EphemeralMessageContent,
     decorate?: (newMessage: Message.message) => void
   ) {
-    const storage = this.getHistoryMessagesStorage(oldMessage.peerId);
+    const storage = this.getHistoryMessagesStorage(oldMessage.peerId!);
     const newMessage: Message.message = {...oldMessage, pFlags: {...oldMessage.pFlags}};
     this.applyMessageContent(newMessage, content);
     decorate?.(newMessage);
@@ -1935,6 +1967,7 @@ export class AppMessagesManager extends AppManager {
     // Desktop only anchors delivered single messages. Fractional mids can be pending sends or streamed drafts.
     if(
       target?._ !== 'message' ||
+      target.mid === undefined ||
       !Number.isInteger(target.mid) ||
       !getServerMessageId(target.mid) ||
       target.grouped_id ||
@@ -2003,7 +2036,7 @@ export class AppMessagesManager extends AppManager {
   private revertAnchoredEphemeral(peerId: PeerId, ephemeralId: number) {
     const byId = this.anchoredEphemerals?.get(peerId);
     const anchored = byId?.get(ephemeralId);
-    if(!anchored) {
+    if(!anchored || !byId) {
       return false;
     }
 
@@ -2084,7 +2117,7 @@ export class AppMessagesManager extends AppManager {
     if(!mids) {
       this.ephemeralMidsByPeerId.set(peerId, mids = new Map());
     }
-    mids.set(message.id, storedMessage.mid);
+    mids.set(message.id, storedMessage.mid!);
 
     let order = this.ephemeralOrderByPeerId.get(peerId);
     if(!order) {
@@ -2184,7 +2217,7 @@ export class AppMessagesManager extends AppManager {
     let replyMarkupChanged = false;
     for(const historyStorage of historyStorages) {
       const {replyMarkup} = historyStorage;
-      if(replyMarkup && deletedMids.has(replyMarkup.mid) && !(keepPlace && replyMarkup._ === 'replyKeyboardHide')) {
+      if(replyMarkup && replyMarkup.mid !== undefined && deletedMids.has(replyMarkup.mid) && !(keepPlace && replyMarkup._ === 'replyKeyboardHide')) {
         historyStorage.replyMarkup = keepPlace ? {_: 'replyKeyboardHide', mid: replyMarkup.mid, pFlags: {}} : undefined;
         replyMarkupChanged = true;
       }
@@ -2515,11 +2548,11 @@ export class AppMessagesManager extends AppManager {
     const finalize = this.tempFinalizeCallbacks[makeFullMid(peerId, tempId)] ??= {};
     let obj = finalize[callbackName];
     if(!obj) {
-      obj = finalize[callbackName] = {deferred: deferredPromise<T>()};
+      obj = finalize[callbackName] = {deferred: deferredPromise<T>(), callback};
       void obj.deferred.catch(noop);
+    } else {
+      obj.callback = callback;
     }
-
-    obj.callback = callback;
 
     return obj.deferred;
   }
@@ -2544,7 +2577,7 @@ export class AppMessagesManager extends AppManager {
 
   public async editMessage(
     message: MyMessage,
-    text: string,
+    text: string | undefined,
     options: Partial<{
       newMedia: InputMedia,
       scheduleDate: number,
@@ -2567,7 +2600,8 @@ export class AppMessagesManager extends AppManager {
       return this.editWelcomeMessage(message, text, options, inputRichMessage);
     }
 
-    const {mid, peerId} = message;
+    const mid = message.mid!;
+    const peerId = message.peerId!;
 
     if(message.pFlags.is_outgoing) {
       return this.invokeAfterMessageIsSent(peerId, mid, 'edit', (message) => {
@@ -2584,7 +2618,7 @@ export class AppMessagesManager extends AppManager {
 
     const inputMediaWebPage = richMessage ? undefined : this.getInputMediaWebPage(options);
 
-    const schedule_date = options.scheduleDate || ((message as Message.message).pFlags.is_scheduled ? message.date : undefined);
+    const schedule = this.getEditSchedule(message as Message.message, options);
     const invoke = () => this.apiManager.invokeApi('messages.editMessage', {
       peer: this.appPeersManager.getInputPeerById(peerId),
       id: message.id,
@@ -2593,8 +2627,7 @@ export class AppMessagesManager extends AppManager {
       entities: sendEntities,
       rich_message: inputRichMessage,
       no_webpage: richMessage ? true : options.noWebPage,
-      schedule_date,
-      schedule_repeat_period: options.scheduleRepeatPeriod || undefined,
+      ...schedule,
       invert_media: richMessage ? undefined : options.invertMedia,
       ...(inputMediaWebPage ? {media: inputMediaWebPage} : {})
     });
@@ -2602,6 +2635,29 @@ export class AppMessagesManager extends AppManager {
       this.invalidateRichMessage(peerId, mid);
       this.apiUpdatesManager.processUpdateMessage(updates);
     }, this.onEditMessageError);
+  }
+
+  /** What an edit began with may have been moved to another time since */
+  private getScheduledMessageAsKept(message: Message.message) {
+    return (this.getScheduledMessageByPeer(message.peerId!, message.mid!) ?? message) as Message.message;
+  }
+
+  /**
+   * An edit names the time and the period of a scheduled message again, changed or not. They are picked together, so a
+   * picked time with no period stops the repeating. By the server's clock, as every `schedule_date`
+   */
+  private getEditSchedule(message: Message.message, picked: Pick<MessageSendingParams, 'scheduleDate' | 'scheduleRepeatPeriod'>) {
+    let {scheduleDate, scheduleRepeatPeriod} = picked;
+    if(!scheduleDate && message.pFlags.is_scheduled) {
+      const {date, schedule_repeat_period} = this.getScheduledMessageAsKept(message);
+      scheduleDate = date === SEND_WHEN_ONLINE_TIMESTAMP ? date : this.timeManager.toServerTime(date);
+      scheduleRepeatPeriod ??= schedule_repeat_period;
+    }
+
+    return {
+      schedule_date: scheduleDate || undefined,
+      schedule_repeat_period: scheduleRepeatPeriod || undefined
+    };
   }
 
   private onEditMessageError = (error: ApiError) => {
@@ -2621,7 +2677,13 @@ export class AppMessagesManager extends AppManager {
 
   public async editMessageMedia({message, text, sendFileDetails, options = {}}: EditMessageMediaArgs) {
     let {file} = sendFileDetails;
-    const {peerId} = message;
+    const peerId = message.peerId!;
+
+    if(message.pFlags.is_scheduled) {
+      // * the placeholder below takes the message's place in the storage, its time included
+      const {date, schedule_repeat_period} = this.getScheduledMessageAsKept(message);
+      Object.assign(message, {date, schedule_repeat_period});
+    }
 
     const originalMessage = structuredClone(message);
 
@@ -2633,6 +2695,8 @@ export class AppMessagesManager extends AppManager {
     let caption = text || '';
 
     let entities = options.entities || [];
+    // * a template's caption is parsed when it is sent, and the parser moves the entities it is given
+    const templateEntities = message.pFlags.welcome_template && structuredClone(entities);
     if(caption) {
       [caption, entities] = parseMarkdown(caption, entities);
     }
@@ -2661,9 +2725,10 @@ export class AppMessagesManager extends AppManager {
 
     const {deferred: sentDeferred, uploadingFileName} = this.makeMediaUploadDeferred({file});
 
-    const media: MessageMedia = isDocument ? undefined : {
+    const mediaFlags: MessageMedia.messageMediaDocument['pFlags'] = sendFileDetails.spoiler ? {spoiler: true} : {};
+    const media: MessageMedia | undefined = isDocument ? undefined : {
       _: photo ? 'messageMediaPhoto' : 'messageMediaDocument',
-      pFlags: {},
+      pFlags: mediaFlags,
       photo,
       document
     };
@@ -2676,17 +2741,17 @@ export class AppMessagesManager extends AppManager {
     message.message = caption;
     message.media = isDocument ? {
       _: 'messageMediaDocument',
-      pFlags: {},
+      pFlags: mediaFlags,
       document: file
     } as MessageMedia.messageMediaDocument : media;
-    message.uploadingFileName = [uploadingFileName];
+    message.uploadingFileName = uploadingFileName ? [uploadingFileName] : undefined;
 
     const upload = () => {
       if(isDocument) {
         const inputMedia: InputMedia = {
           _: 'inputMediaDocument',
           id: getDocumentInput(file as MyDocument),
-          pFlags: {}
+          pFlags: {...mediaFlags}
         };
 
         sentDeferred.resolve(inputMedia);
@@ -2696,7 +2761,7 @@ export class AppMessagesManager extends AppManager {
             peerId,
             ...pickKeys(sendFileDetails, ['thumb', 'spoiler']),
             file,
-            uploadingFileName,
+            uploadingFileName: uploadingFileName!,
             fileType,
             apiFileName,
             attachType,
@@ -2717,6 +2782,19 @@ export class AppMessagesManager extends AppManager {
     };
 
     upload();
+
+    // * templates are numbered apart from the chat's messages, one of which may have the same id
+    if(message.pFlags.welcome_template) {
+      try {
+        return await this.editWelcomeMessage(message, text, {
+          newMedia: await sentDeferred,
+          entities: templateEntities,
+          invertMedia: options.invertMedia
+        });
+      } finally {
+        this.releaseTemporaryMediaCache(media);
+      }
+    }
 
     this.runTempUpdateForMessageEdit(message);
 
@@ -2740,6 +2818,7 @@ export class AppMessagesManager extends AppManager {
       inputMedia,
       entities,
       scheduleDate: options.scheduleDate,
+      scheduleRepeatPeriod: options.scheduleRepeatPeriod,
       invertMedia: options.invertMedia
     });
 
@@ -2747,8 +2826,8 @@ export class AppMessagesManager extends AppManager {
       return callInvoke(message);
     }
 
-    return this.invokeAfterMessageIsSent(message.peerId, message.mid, 'edit', (message) => {
-      if(message?._ !== 'message') return;
+    return this.invokeAfterMessageIsSent(peerId, message.mid!, 'edit', (message) => {
+      if(message?._ !== 'message') return Promise.resolve();
       return callInvoke(message);
     });
   }
@@ -2765,18 +2844,18 @@ export class AppMessagesManager extends AppManager {
   }
 
   public syncSentAndUploadPromises({sentDeferred, uploadFileDeferred, file}: SyncSentAndUploadPromisesArgs) {
-    uploadFileDeferred.addNotifyListener((progress: Progress) => {
-      sentDeferred.notifyAll(progress);
+    uploadFileDeferred.addNotifyListener?.((progress: Progress) => {
+      sentDeferred.notifyAll?.(progress);
     });
 
-    sentDeferred.notifyAll({done: 0, total: file.size});
+    sentDeferred.notifyAll?.({done: 0, total: file.size});
   }
 
   public async uploadMediaFile({peerId, file, uploadingFileName, fileType, apiFileName, attachType, attributes, thumb, spoiler, actionName, onUploadDeferred, onThumbnailUploadDeferred}: UploadMediaFileArgs) {
     const uploadPromise = this.apiFileManager.upload({file, fileName: uploadingFileName});
     onUploadDeferred?.(uploadPromise);
 
-    let thumbUploadPromise: ReturnType<typeof this.uploadThumbAndCover>;
+    let thumbUploadPromise: ReturnType<typeof this.uploadThumbAndCover> | undefined;
     if(this.canUploadThumb(attachType) && thumb?.blob) {
       thumbUploadPromise = this.uploadThumbAndCover({
         blob: thumb.blob,
@@ -2925,11 +3004,14 @@ export class AppMessagesManager extends AppManager {
     const file = sendFileDetails.file as File | Blob;
     const uploadingFileName = options.uploadingFileName ||
       (file instanceof Blob ? getFileNameForUpload(file) : undefined);
+    if(!uploadingFileName) {
+      throw makeError('UNKNOWN', 'RICH_MESSAGE_MEDIA_FILE_REQUIRED');
+    }
     if(!this.preparedRichMessageMedia.has(uploadingFileName)) {
       this.prepareRichMessageMedia({sendFileDetails, uploadingFileName, asFile});
     }
 
-    const {metadata, deferred} = this.preparedRichMessageMedia.get(uploadingFileName);
+    const {metadata, deferred} = this.preparedRichMessageMedia.get(uploadingFileName)!;
     const isCurrent = () => this.preparedRichMessageMedia.get(uploadingFileName)?.deferred === deferred;
     const assertCurrent = () => {
       if(!isCurrent()) throw makeError('UPLOAD_CANCELED');
@@ -2982,7 +3064,7 @@ export class AppMessagesManager extends AppManager {
     if(attachType === 'photo' && uploaded._ === 'messageMediaPhoto') {
       return {
         type: 'photo',
-        photo: this.appPhotosManager.savePhoto(uploaded.photo),
+        photo: uploaded.photo ? this.appPhotosManager.savePhoto(uploaded.photo) : undefined,
         spoiler: spoiler || undefined
       };
     }
@@ -3025,17 +3107,16 @@ export class AppMessagesManager extends AppManager {
     }
   }
 
-  private invokeEditMessageMedia({message, inputMedia, entities, scheduleDate, invertMedia}: InvokeEditMessageMediaArgs) {
+  private invokeEditMessageMedia({message, inputMedia, entities, scheduleDate, scheduleRepeatPeriod, invertMedia}: InvokeEditMessageMediaArgs) {
     const sendEntities = this.getInputEntities(entities);
 
-    const schedule_date = scheduleDate || (message.pFlags.is_scheduled ? message.date : undefined);
     return this.apiManager.invokeApi('messages.editMessage', {
-      peer: this.appPeersManager.getInputPeerById(message.peerId),
+      peer: this.appPeersManager.getInputPeerById(message.peerId!),
       id: message.id,
       message: message.message,
       entities: sendEntities,
       media: inputMedia,
-      schedule_date,
+      ...this.getEditSchedule(message, {scheduleDate, scheduleRepeatPeriod}),
       invert_media: invertMedia
     }).then((updates) => {
       this.apiUpdatesManager.processUpdateMessage(updates);
@@ -3065,7 +3146,7 @@ export class AppMessagesManager extends AppManager {
     if(!pending) return;
 
     pending.canceled = true;
-    const pendingMessage = this.getMessageByPeer(message.peerId, message.mid);
+    const pendingMessage = this.getMessageByPeer(message.peerId!, message.mid!);
     if(pendingMessage?._ === 'message') {
       this.releaseTemporaryMediaCache(pendingMessage.media);
     }
@@ -3081,7 +3162,9 @@ export class AppMessagesManager extends AppManager {
       throw makeError('MESSAGE_ID_INVALID');
     }
 
-    const {id, peerId} = message;
+    const {id} = message;
+    const peerId = message.peerId!;
+    const mid = message.mid!;
     const scheduled = !!message.pFlags.is_scheduled;
 
     const process = (result: MessagesTranscribedAudio): MessagesTranscribedAudio => {
@@ -3099,7 +3182,7 @@ export class AppMessagesManager extends AppManager {
 
       if(scheduled) {
         this.noteTranscription(true, result.transcription_id, !!result.pFlags.pending);
-        this.onTranscribedAudio(peerId, message.mid, result.text, !!result.pFlags.pending, result.transcription_id, true);
+        this.onTranscribedAudio(peerId, mid, result.text, !!result.pFlags.pending, result.transcription_id, true);
         return result;
       }
 
@@ -3137,7 +3220,7 @@ export class AppMessagesManager extends AppManager {
           });
           // A terminal error on a later request can be the last word for earlier pending requests of the same message.
           this.waitingTranscriptions.forEach((waiting) => {
-            if(waiting.peerId === peerId && waiting.mid === message.mid && waiting.scheduled === scheduled) {
+            if(waiting.peerId === peerId && waiting.mid === mid && waiting.scheduled === scheduled) {
               waiting.promise.resolve(result);
             }
           });
@@ -3162,7 +3245,8 @@ export class AppMessagesManager extends AppManager {
       let waiting = this.waitingTranscriptions.get(transcriptionId);
       if(!waiting) {
         const promise = deferredPromise<MessagesTranscribedAudio>();
-        this.waitingTranscriptions.set(transcriptionId, waiting = {promise, peerId, mid: message.mid, scheduled});
+        waiting = {promise, peerId, mid, scheduled};
+        this.waitingTranscriptions.set(transcriptionId, waiting);
         promise.finally(() => {
           this.waitingTranscriptions.delete(transcriptionId);
         }).catch(noop);
@@ -3223,7 +3307,7 @@ export class AppMessagesManager extends AppManager {
 
   public rateTranscribedAudio(peerId: PeerId, mid: number, good: boolean) {
     const transcriptionId = this.transcriptionIds.get(`${peerId}_${mid}`);
-    if(!this.canRateTranscription(peerId, mid)) {
+    if(!transcriptionId || !this.canRateTranscription(peerId, mid)) {
       return Promise.resolve(false);
     }
 
@@ -3234,6 +3318,25 @@ export class AppMessagesManager extends AppManager {
       transcription_id: transcriptionId,
       good
     });
+  }
+
+  /** A refused send left its draft on the server; one kept here by the time it is repeated is the next message's */
+  private clearRefusedDraft(options: MessageSendingParams) {
+    if(!options.clearServerDraft) {
+      return;
+    }
+
+    options.clearServerDraft = undefined; // the options go on to the other sending methods
+    const {peerId, threadId, replyToMonoforumPeerId: monoforumThreadId} = options;
+    if(!this.appDraftsManager.getDraft(peerId!, monoforumThreadId || threadId)) {
+      // * at once: the dialog reloaded without the refused message would bring the draft back
+      Promise.resolve(this.appDraftsManager.syncDraft({
+        peerId: peerId!,
+        threadId,
+        monoforumThreadId,
+        localDraft: {_: 'draftMessageEmpty'}
+      })).catch(noop);
+    }
   }
 
   private getCommonThingsForSending() {
@@ -3266,11 +3369,12 @@ export class AppMessagesManager extends AppManager {
       noMarkdown: boolean
     }>
   ): Promise<void> {
-    let {peerId, text} = options;
+    let peerId = options.peerId!;
+    let {text} = options;
     text ||= '';
     const richMessage = options.richMessage;
     const inputRichMessage = richMessage && this.resolveInputRichMessage(richMessage.input);
-    const outputRichMessage = richMessage && this.resolveRichMessageOutput(inputRichMessage, richMessage.output);
+    const outputRichMessage = richMessage && inputRichMessage ? this.resolveRichMessageOutput(inputRichMessage, richMessage.output) : undefined;
     // * Markdown is read only in a text the user typed
     const parsesMarkdown = !options.viaBotId && !options.noMarkdown && !richMessage;
     if(!text.trim() && !richMessage && !options.suggestedPost?.changeMid) {
@@ -3354,6 +3458,8 @@ export class AppMessagesManager extends AppManager {
     if(
       !richMessage &&
       !options.splitPart &&
+      // * a dice is sent as media, which carries no terms
+      !options.suggestedPost &&
       appConfig.emojies_send_dice?.includes(text.trim()) &&
       !options.entities.some((entity) => entity._ === 'messageEntityCustomEmoji')
     ) {
@@ -3405,6 +3511,7 @@ export class AppMessagesManager extends AppManager {
     };
 
     const paidStars = options.confirmedPaymentResult?.starsAmount || undefined;
+    const clearsDraft = this.makeDraftClearing(options);
 
     message.send = () => {
       toggleError();
@@ -3420,11 +3527,11 @@ export class AppMessagesManager extends AppManager {
       if(options.viaBotId) {
         apiPromise = this.apiManager.invokeApiAfter('messages.sendInlineBotResult', {
           peer: inputPeer,
-          random_id: message.random_id,
+          random_id: message.random_id!,
           reply_to: replyTo,
-          query_id: options.queryId,
-          id: options.resultId,
-          clear_draft: options.clearDraft,
+          query_id: options.queryId!,
+          id: options.resultId!,
+          clear_draft: clearsDraft(),
           schedule_date: options.scheduleDate || undefined,
           silent: options.silent,
           send_as: sendAs,
@@ -3434,8 +3541,8 @@ export class AppMessagesManager extends AppManager {
         let media: InputMedia | undefined;
         if(options.suggestedPost?.changeMid) {
           const changingMessage = this.getMessageByPeer(peerId, options.suggestedPost.changeMid);
-          if(changingMessage?._ === 'message')
-            media = makeMessageMediaInputForSuggestedPost(changingMessage.media)
+          if(changingMessage?._ === 'message' && changingMessage.media)
+            media = makeMessageMediaInputForSuggestedPost(changingMessage.media);
         }
 
         const commonOptions: Partial<MessagesSendMessage | MessagesSendMedia> = {
@@ -3444,7 +3551,7 @@ export class AppMessagesManager extends AppManager {
           random_id: message.random_id,
           reply_to: replyTo,
           entities: sendEntities,
-          clear_draft: options.clearDraft,
+          clear_draft: clearsDraft(),
           schedule_date: options.scheduleDate || undefined,
           schedule_repeat_period: options.scheduleRepeatPeriod || undefined,
           silent: options.silent,
@@ -3479,8 +3586,8 @@ export class AppMessagesManager extends AppManager {
 
       this.pendingAfterMsgs[peerId] = sentRequestOptions;
 
-      return apiPromise.then((updates: Updates) => {
-        if(updates._ === 'updateShortSentMessage') {
+      return apiPromise.then((updates: Updates | undefined) => {
+        if(updates?._ === 'updateShortSentMessage') {
           // * fix copying object with promise
           const promise = message.promise;
           delete message.promise;
@@ -3502,7 +3609,7 @@ export class AppMessagesManager extends AppManager {
 
           this.apiUpdatesManager.processLocalUpdate({
             _: 'updateMessageID',
-            random_id: message.random_id,
+            random_id: message.random_id!,
             id: newMessage.id
           });
 
@@ -3514,7 +3621,7 @@ export class AppMessagesManager extends AppManager {
           });
 
           updates = undefined;
-        } else if((updates as Updates.updates).updates) {
+        } else if((updates as Updates.updates)?.updates) {
           (updates as Updates.updates).updates.forEach((update) => {
             if(update._ === 'updateDraftMessage') {
               update.local = true;
@@ -3593,7 +3700,7 @@ export class AppMessagesManager extends AppManager {
     }
 
     let file = options.file;
-    let {peerId} = options;
+    let peerId = options.peerId!;
     peerId = this.appPeersManager.getPeerMigratedTo(peerId) || peerId;
     options.peerId = peerId;
     const ephemeralContext = options.forceOrdinary ?
@@ -3639,7 +3746,7 @@ export class AppMessagesManager extends AppManager {
     } else if(ephemeralPlaceholder) {
       message.pFlags.ephemeral = true;
       (message as MyEphemeralMessage).ephemeral_id = 0;
-      (message as MyEphemeralMessage).ephemeral_receiver_id = activeEphemeralContext.receiverId;
+      (message as MyEphemeralMessage).ephemeral_receiver_id = activeEphemeralContext.receiverId!;
     }
 
     let caption = options.caption || '';
@@ -3781,7 +3888,12 @@ export class AppMessagesManager extends AppManager {
 
               this.log('cancelling upload', media);
 
-              message && this.cancelPendingMessage(message.random_id);
+              // a file that did not upload (changed on disk meanwhile, refused by the server) leaves its message with the caption, marked failed below.
+              // One failed file of a paid album cancels the others, whose message is the same
+              const isCanceledByFailure = !!message?.error && (message.uploadingFileName?.length ?? 0) > 1;
+              if(message && (activeEphemeralContext || (err as ApiError)?.type === 'UPLOAD_CANCELED' && !isCanceledByFailure)) {
+                this.cancelPendingMessage(message.random_id);
+              }
               if(!activeEphemeralContext) {
                 this.setTyping(peerId, {_: 'sendMessageCancelAction'}, undefined, options.threadId).catch(noop);
               }
@@ -3794,10 +3906,10 @@ export class AppMessagesManager extends AppManager {
               if(actionName && !activeEphemeralContext) {
                 this.sendUploadAction(peerId, options.threadId, {_: actionName, progress: percents | 0});
               }
-              sentDeferred.notifyAll(progress);
+              sentDeferred.notifyAll?.(progress);
             });
 
-            sentDeferred.notifyAll({done: 0, total: file.size});
+            sentDeferred.notifyAll?.({done: 0, total: file.size});
           }
 
           let thumbUploadPromise: ReturnType<typeof this.uploadThumbAndCover>;
@@ -3874,7 +3986,7 @@ export class AppMessagesManager extends AppManager {
             }
 
             // * marking it failed now would bring back a message the upload's catch took away
-            if(message && !this.pendingByRandomId[message.random_id]) {
+            if(message && (!message.random_id || !this.pendingByRandomId[message.random_id])) {
               return;
             }
 
@@ -3890,7 +4002,9 @@ export class AppMessagesManager extends AppManager {
           let canceledWhileQueued = false;
           const cancelQueued = () => {
             canceledWhileQueued = true;
-            this.queuedFileSends.delete(uploadingFileName);
+            if(uploadingFileName) {
+              this.queuedFileSends.delete(uploadingFileName);
+            }
             message && this.cancelPendingMessage(message.random_id);
             sentDeferred.reject(makeError('UPLOAD_CANCELED'));
           };
@@ -3901,7 +4015,7 @@ export class AppMessagesManager extends AppManager {
 
           this.sendSmthLazyLoadQueue.push({
             load: () => {
-              if(this.queuedFileSends.get(uploadingFileName) === cancelQueued) {
+              if(uploadingFileName && this.queuedFileSends.get(uploadingFileName) === cancelQueued) {
                 this.queuedFileSends.delete(uploadingFileName);
               }
 
@@ -3933,9 +4047,10 @@ export class AppMessagesManager extends AppManager {
     if(!options.isGroupedItem) {
       const paidStars = options.confirmedPaymentResult?.starsAmount || undefined;
 
+      const clearsDraft = this.makeDraftClearing(options);
       const invokeSend = (inputMedia: Awaited<typeof sentDeferred>) => {
         if(activeEphemeralContext) {
-          if(ephemeralPlaceholder && !this.pendingByRandomId[message.random_id]) {
+          if(ephemeralPlaceholder && (!message.random_id || !this.pendingByRandomId[message.random_id])) {
             return Promise.resolve();
           }
 
@@ -3961,13 +4076,13 @@ export class AppMessagesManager extends AppManager {
           peer: this.appPeersManager.getInputPeerById(peerId),
           media: inputMedia,
           message: caption,
-          random_id: message.random_id,
+          random_id: message.random_id!,
           reply_to: options.replyTo,
           schedule_date: options.scheduleDate,
           schedule_repeat_period: options.scheduleRepeatPeriod || undefined,
           silent: options.silent,
           entities: sendEntities,
-          clear_draft: options.clearDraft,
+          clear_draft: clearsDraft(),
           send_as: options.sendAsPeerId ? this.appPeersManager.getInputPeerById(options.sendAsPeerId) : undefined,
           update_stickersets_order: options.updateStickersetOrder,
           invert_media: options.invertMedia,
@@ -4021,7 +4136,7 @@ export class AppMessagesManager extends AppManager {
               paidStars,
               repayCallback: (override) => {
                 this.cancelPendingMessage(message.random_id, true);
-                return this.sendFile({...options, ...override}).finally(() => {
+                this.sendFile({...options, ...override}).finally(() => {
                   this.releaseTemporaryMediaCache(message.media);
                 });
               },
@@ -4087,24 +4202,24 @@ export class AppMessagesManager extends AppManager {
     const {file, isDocument, mediaTempId} = args;
 
     let attachType: SendingAttachType, apiFileName: string;
-    let mediaUnread: boolean;
+    let mediaUnread: boolean | undefined;
 
-    const fileType = (file as Document.document).mime_type || file.type;
+    const fileType = (file as Document.document).mime_type || file.type || '';
     const fileName = file instanceof File ? file.name : '';
 
     const attributes: DocumentAttribute[] = [];
 
     const isPhoto = getEnvironment().IMAGE_MIME_TYPES_SUPPORTED.has(fileType);
 
-    const strippedPhotoSize: PhotoSize.photoStrippedSize = args.strippedBytes && {
+    const strippedPhotoSize: PhotoSize.photoStrippedSize | undefined = args.strippedBytes && {
       _: 'photoStrippedSize',
       bytes: args.strippedBytes,
       type: 'i'
     };
 
-    let photo: MyPhoto, document: MyDocument;
+    let photo: MyPhoto | undefined, document: MyDocument | undefined;
 
-    let actionName: Extract<SendMessageAction['_'], 'sendMessageUploadAudioAction' | 'sendMessageUploadDocumentAction' | 'sendMessageUploadPhotoAction' | 'sendMessageUploadVideoAction'>;
+    let actionName: Extract<SendMessageAction['_'], 'sendMessageUploadAudioAction' | 'sendMessageUploadDocumentAction' | 'sendMessageUploadPhotoAction' | 'sendMessageUploadVideoAction'> | undefined;
 
     if(isDocument) {
       attachType = 'document';
@@ -4152,7 +4267,7 @@ export class AppMessagesManager extends AppManager {
         size: file.size
       } as PhotoSize.photoSize;
 
-      photo = {
+      const tempPhoto: MyPhoto = {
         _: 'photo',
         id: mediaTempId,
         sizes: [photoSize],
@@ -4161,11 +4276,11 @@ export class AppMessagesManager extends AppManager {
       } as any;
 
       if(strippedPhotoSize) {
-        photo.sizes.unshift(strippedPhotoSize);
+        tempPhoto.sizes.unshift(strippedPhotoSize);
       }
 
       this.thumbsStorage.setCacheContextBlob(
-        photo,
+        tempPhoto,
         photoSize.type,
         file as Blob,
         file.size,
@@ -4173,7 +4288,7 @@ export class AppMessagesManager extends AppManager {
         true
       );
 
-      photo = this.appPhotosManager.savePhoto(photo);
+      photo = this.appPhotosManager.savePhoto(tempPhoto);
     } else if(getEnvironment().VIDEO_MIME_TYPES_SUPPORTED.has(fileType as VIDEO_MIME_TYPE)) {
       attachType = 'video';
       apiFileName = 'video.mp4';
@@ -4185,9 +4300,9 @@ export class AppMessagesManager extends AppManager {
           round_message: args.isRoundMessage || undefined,
           supports_streaming: true
         },
-        duration: args.duration,
-        w: args.width,
-        h: args.height
+        duration: args.duration ?? 0,
+        w: args.width ?? 0,
+        h: args.height ?? 0
       };
 
       attributes.push(videoAttribute);
@@ -4211,7 +4326,7 @@ export class AppMessagesManager extends AppManager {
       !isDocument
     ) {
       const thumbs: PhotoSize[] = [];
-      document = {
+      const tempDocument: MyDocument = {
         _: 'document',
         id: mediaTempId,
         duration: args.duration,
@@ -4226,7 +4341,7 @@ export class AppMessagesManager extends AppManager {
       const objectURLBlob = args.objectURLBlob || (args.objectURL && file as Blob);
       if(objectURLBlob) {
         this.thumbsStorage.setCacheContextBlob(
-          document,
+          tempDocument,
           undefined,
           objectURLBlob,
           objectURLBlob.size,
@@ -4235,20 +4350,20 @@ export class AppMessagesManager extends AppManager {
         );
       }
 
-      let thumb: PhotoSize.photoSize;
+      let thumb: PhotoSize.photoSize | undefined;
       if(isPhoto) {
         attributes.push({
           _: 'documentAttributeImageSize',
-          w: args.width,
-          h: args.height
+          w: args.width ?? 0,
+          h: args.height ?? 0
         });
 
         thumb = {
           _: 'photoSize',
-          w: args.width,
-          h: args.height,
+          w: args.width ?? 0,
+          h: args.height ?? 0,
           type: THUMB_TYPE_FULL,
-          size: file.size
+          size: (file as Blob).size
         };
       } else if(this.canUploadThumb(attachType)) {
         if(args.thumb) {
@@ -4261,7 +4376,7 @@ export class AppMessagesManager extends AppManager {
           };
 
           this.thumbsStorage.setCacheContextBlob(
-            document,
+            tempDocument,
             thumb.type,
             args.thumb.blob,
             thumb.size,
@@ -4279,7 +4394,7 @@ export class AppMessagesManager extends AppManager {
         thumbs.unshift(strippedPhotoSize);
       }
 
-      document = this.appDocsManager.saveDoc(document);
+      document = this.appDocsManager.saveDoc(tempDocument);
     }
 
     return {
@@ -4325,9 +4440,10 @@ export class AppMessagesManager extends AppManager {
 
     const messageMedia = await this.apiManager.invokeApi('messages.uploadMedia', {peer, media});
 
-    if(messageMedia._ !== 'messageMediaPhoto') throw new Error('Uploaded video cover is not a photo');
+    if(messageMedia._ !== 'messageMediaPhoto' || !messageMedia.photo) throw new Error('Uploaded video cover is not a photo');
 
     const photo = this.appPhotosManager.savePhoto(messageMedia.photo);
+    if(!photo) throw new Error('Uploaded video cover is not a photo');
 
     return getPhotoInput(photo);
   }
@@ -4340,7 +4456,7 @@ export class AppMessagesManager extends AppManager {
     clearDraft?: boolean,
     stars?: number
   }) {
-    let {peerId} = options;
+    let peerId = options.peerId!;
     peerId = this.appPeersManager.getPeerMigratedTo(peerId) || peerId;
     options.peerId = peerId;
     const ephemeralContext = options.forceOrdinary ?
@@ -4414,9 +4530,10 @@ export class AppMessagesManager extends AppManager {
     const _results = options.sendFileDetails.map(async(details, idx) => {
       // * a paid album is one message, made by the first file: the others are its media and go into it,
       // * so they wait for it (sendFile awaits before it makes a message)
-      const groupedMessage = isSingleMessageForAlbum && idx ? (await firstResult).message : undefined;
+      const groupedMessage = isSingleMessageForAlbum && idx ? (await firstResult)!.message : undefined;
       const o: Parameters<AppMessagesManager['sendFile']>[0] = {
         peerId,
+        forceOrdinary: true,
         isGroupedItem: true,
         isMedia: options.isMedia,
         scheduleDate: options.scheduleDate,
@@ -4446,7 +4563,7 @@ export class AppMessagesManager extends AppManager {
         firstResult = promise;
       }
 
-      const result = await promise;
+      const result = (await promise)!;
       if(idx === 0) {
         result.message.paid_message_stars = options.confirmedPaymentResult?.starsAmount;
       }
@@ -4459,7 +4576,7 @@ export class AppMessagesManager extends AppManager {
       const message = results[0].message;
       message.media = this.generateOutgoingPaidMedia(results, options.stars);
       this.mediaTempMap[message.id] = preserveMediaTempId;
-      message.uploadingFileName = results.map(({uploadingFileName}) => uploadingFileName);
+      message.uploadingFileName = results.map(({uploadingFileName}) => uploadingFileName).filter((name): name is string => !!name);
     }
 
     if(options.clearDraft) {
@@ -4481,16 +4598,8 @@ export class AppMessagesManager extends AppManager {
         return;
       }
 
-      if(activeEphemeralContext) {
-        if(error) {
-          log.error('ephemeral media send error:', error);
-        }
-
-        return;
-      }
-
       // * a send called off meanwhile has taken its messages away: marking them failed would bring them back
-      if(!this.pendingByRandomId[message.random_id]) {
+      if(!message.random_id || !this.pendingByRandomId[message.random_id]) {
         return;
       }
 
@@ -4499,35 +4608,14 @@ export class AppMessagesManager extends AppManager {
     };
 
     const inputPeer = this.appPeersManager.getInputPeerById(peerId);
+    const clearsDraft = this.makeDraftClearing(options);
     const invoke = (multiMedia: InputSingleMedia[]) => {
       this.setTyping(peerId, {_: 'sendMessageCancelAction'}, undefined, options.threadId);
 
       const deferred = deferredPromise<void>();
       this.sendSmthLazyLoadQueue.push({
         load: () => {
-          const paidStars = options.confirmedPaymentResult?.starsAmount * multiMedia.length || undefined;
-          if(activeEphemeralContext) {
-            let promise = Promise.resolve();
-            for(const input of multiMedia) {
-              promise = promise.then(() => this.sendEphemeralMessage({
-                peerId,
-                receiverId: activeEphemeralContext.receiverId,
-                welcome: activeEphemeralContext.welcome,
-                message: input.message,
-                entities: input.entities,
-                media: input.media,
-                reply_to: activeEphemeralContext.replyTo || options.replyTo,
-                randomId: input.random_id
-              }).then(noop));
-            }
-
-            return promise.then(() => {
-              deferred.resolve();
-            }, (error: ApiError) => {
-              results.forEach(({message}) => toggleError(message, error));
-              deferred.reject(error);
-            });
-          }
+          const paidStars = (options.confirmedPaymentResult?.starsAmount || 0) * multiMedia.length || undefined;
 
           return this.apiManager.invokeApi(options.stars ? 'messages.sendMedia' : 'messages.sendMultiMedia', {
             peer: inputPeer,
@@ -4535,7 +4623,7 @@ export class AppMessagesManager extends AppManager {
             schedule_date: options.scheduleDate,
             schedule_repeat_period: options.scheduleRepeatPeriod || undefined,
             silent: options.silent,
-            clear_draft: options.clearDraft,
+            clear_draft: clearsDraft(),
             send_as: options.sendAsPeerId ? this.appPeersManager.getInputPeerById(options.sendAsPeerId) : undefined,
             update_stickersets_order: options.updateStickersetOrder,
             invert_media: options.invertMedia,
@@ -4563,10 +4651,19 @@ export class AppMessagesManager extends AppManager {
               paidStars,
               messageCount: multiMedia.length,
               repayCallback: (override) => {
-                results.forEach(({message}) => this.cancelPendingMessage(message.random_id, true));
-                return this.sendGrouped({...options, ...override}).finally(() => {
+                const messages = results.map(({message}) => message);
+                // * the caption was deleted with the message that showed it
+                const captioned = messages.some(({message, random_id}) => message && this.pendingByRandomId[random_id!]);
+                const sendFileDetails = this.takeRefusedBack(messages, options.sendFileDetails, true);
+                this.sendGrouped({
+                  ...options,
+                  ...override,
+                  ...(!captioned && {caption: undefined, entities: undefined}),
+                  sendFileDetails
+                }).finally(() => {
                   results.forEach(({message}) => this.releaseTemporaryMediaCache(message.media));
                 });
+                return sendFileDetails.length;
               },
               reservationId: options.confirmedPaymentResult?.reservationId
             });
@@ -4580,7 +4677,7 @@ export class AppMessagesManager extends AppManager {
       return deferred;
     };
 
-    const promises: Promise<InputSingleMedia>[] = results.map(async({message, send}) => {
+    const promises: Promise<InputSingleMedia | undefined>[] = results.map(async({message, send}) => {
       let inputMedia: InputMedia;
       try {
         inputMedia = await send() as InputMedia;
@@ -4610,12 +4707,16 @@ export class AppMessagesManager extends AppManager {
       }
 
       const originalInputMedia = inputMedia;
-      if(messageMedia._ === 'messageMediaPhoto') {
+      if(messageMedia._ === 'messageMediaPhoto' && messageMedia.photo) {
         const photo = this.appPhotosManager.savePhoto(messageMedia.photo);
-        inputMedia = getPhotoMediaInput(photo);
-      } else if(messageMedia._ === 'messageMediaDocument') {
+        if(photo) {
+          inputMedia = getPhotoMediaInput(photo);
+        }
+      } else if(messageMedia._ === 'messageMediaDocument' && messageMedia.document) {
         const doc = this.appDocsManager.saveDoc(messageMedia.document);
-        inputMedia = getDocumentMediaInput(doc);
+        if(doc) {
+          inputMedia = getDocumentMediaInput(doc);
+        }
       }
 
       const copyProperties: (keyof InputMedia.inputMediaPhoto)[] = [
@@ -4631,15 +4732,15 @@ export class AppMessagesManager extends AppManager {
       const inputSingleMedia: InputSingleMedia = {
         _: 'inputSingleMedia',
         media: inputMedia,
-        random_id: message?.random_id,
+        random_id: message.random_id!,
         message: ''
       };
 
       return inputSingleMedia;
     });
 
-    const inputsPromise = Promise.all(promises).then((inputs) => {
-      inputs = inputs.filter(Boolean);
+    const inputsPromise = Promise.all(promises).then((rawInputs) => {
+      const inputs = rawInputs.filter((input): input is InputSingleMedia => !!input);
       if(!inputs.length) {
         return;
       }
@@ -4666,7 +4767,7 @@ export class AppMessagesManager extends AppManager {
       throw error;
     });
 
-    const sendInputs = (inputs: InputSingleMedia[]) => inputs && invoke(inputs);
+    const sendInputs = (inputs: InputSingleMedia[] | undefined) => inputs && invoke(inputs);
     if(options.confirmedPaymentResult?.canUndo) {
       // * queued at once, as a single file is: the time to undo runs from the confirmation
       this.paidMessagesQueue.add(peerId, {
@@ -4703,7 +4804,8 @@ export class AppMessagesManager extends AppManager {
       caption: {message: string, entities?: MessageEntity[]}
     }>
   ) {
-    let {peerId, inputMedia} = options;
+    let peerId = options.peerId!;
+    const {inputMedia} = options;
     peerId = this.appPeersManager.getPeerMigratedTo(peerId) || peerId;
     options.peerId = peerId;
 
@@ -4730,9 +4832,9 @@ export class AppMessagesManager extends AppManager {
       if(
         !('receiverId' in ephemeralContext) ||
         options.scheduleDate ||
-        inputMedia._ === 'messageMediaPending' ||
-        inputMedia._ === 'inputMediaTodo' ||
-        inputMedia._ === 'inputMediaPoll'
+        inputMedia?._ === 'messageMediaPending' ||
+        inputMedia?._ === 'inputMediaTodo' ||
+        inputMedia?._ === 'inputMediaPoll'
       ) {
         return;
       }
@@ -4759,7 +4861,7 @@ export class AppMessagesManager extends AppManager {
 
     const message = this.generateOutgoingMessage(peerId, options);
 
-    let media: MessageMedia;
+    let media: MessageMedia | undefined;
     switch(inputMedia?._) {
       case 'inputMediaPoll': {
         const pollId = randomLong();
@@ -4815,7 +4917,7 @@ export class AppMessagesManager extends AppManager {
       case 'inputMediaGeoPoint': {
         media = {
           _: 'messageMediaGeo',
-          geo: options.geoPoint
+          geo: options.geoPoint!
         };
         break;
       }
@@ -4823,7 +4925,7 @@ export class AppMessagesManager extends AppManager {
       case 'inputMediaVenue': {
         media = {
           _: 'messageMediaVenue',
-          geo: options.geoPoint,
+          geo: options.geoPoint!,
           title: inputMedia.title,
           address: inputMedia.address,
           provider: inputMedia.provider,
@@ -4902,6 +5004,7 @@ export class AppMessagesManager extends AppManager {
       this.rootScope.dispatchEvent('messages_pending');
     };
 
+    const clearsDraft = this.makeDraftClearing(options);
     message.send = () => {
       const sentRequestOptions: PendingAfterMsg = {};
       if(this.pendingAfterMsgs[peerId]) {
@@ -4914,11 +5017,11 @@ export class AppMessagesManager extends AppManager {
       if(options.viaBotId) {
         apiPromise = this.apiManager.invokeApiAfter('messages.sendInlineBotResult', {
           peer: this.appPeersManager.getInputPeerById(peerId),
-          random_id: message.random_id,
+          random_id: message.random_id!,
           reply_to: options.replyTo,
-          query_id: options.queryId,
-          id: options.resultId,
-          clear_draft: options.clearDraft,
+          query_id: options.queryId!,
+          id: options.resultId!,
+          clear_draft: clearsDraft(),
           schedule_date: options.scheduleDate,
           silent: options.silent,
           send_as: sendAs,
@@ -4926,7 +5029,7 @@ export class AppMessagesManager extends AppManager {
         }, sentRequestOptions);
       } else {
         // * an expired reference is renewed and the media sent once more within the same request, which a later send in the chat waits for
-        const inputFile = inputMedia._ === 'inputMediaDocument' || inputMedia._ === 'inputMediaPhoto' ? inputMedia.id : undefined;
+        const inputFile = inputMedia?._ === 'inputMediaDocument' || inputMedia?._ === 'inputMediaPhoto' ? inputMedia.id : undefined;
         if(inputFile?._ === 'inputDocument' || inputFile?._ === 'inputPhoto') {
           // Use the worker's file-reference bytes. Refreshes update them in place, while the tab's copy can stay stale.
           const kept = inputFile._ === 'inputDocument' ?
@@ -4943,11 +5046,11 @@ export class AppMessagesManager extends AppManager {
         apiPromise = this.apiManager.invokeApiAfter('messages.sendMedia', {
           peer: this.appPeersManager.getInputPeerById(peerId),
           media: inputMedia as InputMedia,
-          random_id: message.random_id,
+          random_id: message.random_id!,
           reply_to: options.replyTo,
           message: message.message,
           entities: undefined,
-          clear_draft: options.clearDraft,
+          clear_draft: clearsDraft(),
           schedule_date: options.scheduleDate,
           schedule_repeat_period: options.scheduleRepeatPeriod || undefined,
           silent: options.silent,
@@ -5018,19 +5121,19 @@ export class AppMessagesManager extends AppManager {
     this.rootScope.dispatchEvent('messages_pending');
   };
 
-  public getMonoforumThreadId(peerId: PeerId, savedPeerId: Peer) {
+  public getMonoforumThreadId(peerId: PeerId, savedPeerId?: Peer) {
     return savedPeerId && this.appPeersManager.isMonoforum(peerId) ? this.appPeersManager.getPeerId(savedPeerId) : undefined;
   }
 
-  public getInputReplyTo(options: MessageSendingParams): InputReplyTo {
+  public getInputReplyTo(options: MessageSendingParams): InputReplyTo | undefined {
     if(options.replyToStoryId) {
       return {
         _: 'inputReplyToStory',
         story_id: options.replyToStoryId,
-        peer: this.appPeersManager.getInputPeerById(options.peerId)
+        peer: this.appPeersManager.getInputPeerById(options.peerId!)
       };
     } else if(options.replyToMsgId) {
-      const replyMessage = this.getMessageByPeer(options.peerId, options.replyToMsgId);
+      const replyMessage = this.getMessageByPeer(options.peerId ?? NULL_PEER_ID, options.replyToMsgId);
       if(this.isEphemeralMessage(replyMessage)) {
         return {
           _: 'inputReplyToEphemeralMessage',
@@ -5067,31 +5170,35 @@ export class AppMessagesManager extends AppManager {
         !!options.replyToMsgId &&
         (
           this.isEphemeralMessageId(options.replyToMsgId) ||
-          this.isEphemeralMessage(this.getMessageByPeer(options.peerId, options.replyToMsgId))
+          this.isEphemeralMessage(this.getMessageByPeer(options.peerId ?? NULL_PEER_ID, options.replyToMsgId))
         )
       );
     if(!isEphemeralReply) {
       return false;
     }
 
+    this.clearReply(options);
+    return true;
+  }
+
+  private clearReply(options: MessageSendingParams) {
     options.replyToMsgId = undefined;
     options.replyTo = undefined;
     options.replyToQuote = undefined;
     options.replyToPollOption = undefined;
     options.replyToPeerId = undefined;
-    return true;
   }
 
   private stripStaleEphemeralReply(options: MessageSendingParams) {
     const replyTo = options.replyTo;
     const message = options.replyToMsgId ?
-      this.getMessageByPeer(options.peerId, options.replyToMsgId) :
-      replyTo?._ === 'inputReplyToEphemeralMessage' ?
+      this.getMessageByPeer(options.peerId ?? NULL_PEER_ID, options.replyToMsgId) :
+      replyTo?._ === 'inputReplyToEphemeralMessage' && options.peerId ?
         this.getEphemeralMessage(options.peerId, replyTo.id) :
         undefined;
     if(
       (
-        this.isEphemeralMessageId(options.replyToMsgId) ||
+        (!!options.replyToMsgId && this.isEphemeralMessageId(options.replyToMsgId)) ||
         replyTo?._ === 'inputReplyToEphemeralMessage'
       ) &&
       !this.isEphemeralMessage(message)
@@ -5103,7 +5210,7 @@ export class AppMessagesManager extends AppManager {
   }
 
   private getThreadRootMsgId({peerId, threadId}: Pick<MessageSendingParams, 'peerId' | 'threadId'>) {
-    return threadId && !this.appPeersManager.isSavedDialog(peerId, threadId) ? threadId : undefined;
+    return threadId && !(peerId && this.appPeersManager.isSavedDialog(peerId, threadId)) ? threadId : undefined;
   }
 
   public getThreadReplyToMsgId({peerId, threadId, replyToMsgId}: Pick<MessageSendingParams, 'peerId' | 'threadId' | 'replyToMsgId'>) {
@@ -5112,9 +5219,16 @@ export class AppMessagesManager extends AppManager {
 
   public checkSendOptions(options: MessageSendingParams & Partial<{text: string}>) {
     this.stripStaleEphemeralReply(options);
+    this.clearRefusedDraft(options);
+
+    // * deleted while the reply to it was being typed in another chat: the text goes without it (as TDLib)
+    if(options.replyToPeerId && options.replyToMsgId && this.isMessageDeleted(options.replyToPeerId, options.replyToMsgId)) {
+      this.clearReply(options);
+    }
 
     const {peerId} = options;
     if(
+      peerId &&
       this.appPeersManager.isBotforum(peerId) &&
       this.appPeersManager.canManageBotforumTopics(peerId) &&
       !options.replyToMsgId &&
@@ -5128,7 +5242,9 @@ export class AppMessagesManager extends AppManager {
         pendingTopic.beforeMessageSendCallbacks.push(() => {
           options.threadId = pendingTopic.newId;
           options.replyToMsgId = pendingTopic.newId;
-          if(options.replyTo?._ === 'inputReplyToMessage') options.replyTo.reply_to_msg_id = pendingTopic.newId;
+          if(options.replyTo?._ === 'inputReplyToMessage' && pendingTopic.newId !== undefined) {
+            options.replyTo.reply_to_msg_id = pendingTopic.newId;
+          }
         });
       }
     }
@@ -5172,10 +5288,10 @@ export class AppMessagesManager extends AppManager {
         this.rootScope.dispatchEvent('scheduled_new', message);
       });
     } else if(!options.noOutgoingMessage) {
-      const storages: HistoryStorage[] = [
+      const storages = [
         this.getHistoryStorage(peerId),
         options.threadId ? this.getHistoryStorage(peerId, options.threadId) : undefined
-      ].filter(Boolean);
+      ].filter((storage): storage is HistoryStorage => !!storage);
 
       for(const storage of storages) {
         storage.history.unshift(messageId);
@@ -5203,9 +5319,9 @@ export class AppMessagesManager extends AppManager {
       });
     }
 
-    let pending: PendingMessageDetails;
+    let pending: PendingMessageDetails | undefined;
     if(!options.noOutgoingMessage) {
-      pending = this.pendingByRandomId[message.random_id] = {
+      pending = this.pendingByRandomId[message.random_id!] = {
         peerId,
         tempId: messageId,
         threadId: options.threadId,
@@ -5265,7 +5381,7 @@ export class AppMessagesManager extends AppManager {
             cancel: () => void this.cancelPendingMessage(message?.random_id)
           });
         } else {
-          message.send();
+          message.send?.();
         }
       });
     }
@@ -5295,7 +5411,7 @@ export class AppMessagesManager extends AppManager {
       replyMarkup: ReplyMarkup,
     }>
   ) {
-    let postAuthor: string;
+    let postAuthor: string | undefined;
     const isBroadcast = this.appPeersManager.isBroadcast(peerId);
     if(isBroadcast) {
       const chat = this.appPeersManager.getPeer(peerId) as Chat.channel;
@@ -5306,26 +5422,26 @@ export class AppMessagesManager extends AppManager {
       }
     }
 
-    let topMessage: number;
+    let topMessage: number | undefined;
     if(options.threadId && !this.appPeersManager.isForum(peerId) && !this.appPeersManager.isBotforum(peerId)) {
       const historyStorage = this.getHistoryStorage(peerId, options.threadId);
       topMessage = historyStorage.history.first[0];
     }
 
-    let media: MessageMedia;
+    let media: MessageMedia | undefined;
     if(options.suggestedPost?.changeMid) {
       const changingMessage = this.getMessageByPeer(peerId, options.suggestedPost.changeMid);
 
-      if(changingMessage?._ === 'message' && makeMessageMediaInputForSuggestedPost(changingMessage.media)) {
+      if(changingMessage?._ === 'message' && changingMessage.media && makeMessageMediaInputForSuggestedPost(changingMessage.media)) {
         media = changingMessage.media;
       }
     }
 
-    let fromId: Peer;
+    let fromId: Peer | undefined;
     if(this.appPeersManager.isMonoforum(peerId) && this.appPeersManager.canManageDirectMessages(peerId)) {
       const chat = this.appChatsManager.getChat(peerId.toChatId());
       const linkedChannelId = chat?._ === 'channel' && chat?.pFlags?.monoforum && chat?.linked_monoforum_id?.toPeerId?.(true) || undefined;
-      fromId = this.appPeersManager.getOutputPeer(linkedChannelId);
+      fromId = linkedChannelId ? this.appPeersManager.getOutputPeer(linkedChannelId) : undefined;
     } else {
       fromId = options.sendAsPeerId ? this.appPeersManager.getOutputPeer(options.sendAsPeerId) : this.generateFromId(peerId);
     }
@@ -5345,7 +5461,7 @@ export class AppMessagesManager extends AppManager {
       via_bot_id: options.viaBotId,
       reply_markup: options.replyMarkup,
       replies: this.generateReplies(peerId, options.replyTo),
-      views: isBroadcast && 1,
+      views: isBroadcast ? 1 : undefined,
       pending: true,
       effect: options.effect,
       paid_message_stars: options.confirmedPaymentResult?.starsAmount || undefined,
@@ -5355,7 +5471,7 @@ export class AppMessagesManager extends AppManager {
       suggested_post: options.suggestedPost ? {
         _: 'suggestedPost',
         pFlags: {},
-        price: options.suggestedPost.stars ? formatStarsAmount(options.suggestedPost.stars) : undefined,
+        price: options.suggestedPost.stars ? formatStarsAmount(options.suggestedPost.stars) : options.suggestedPost.tonPrice,
         schedule_date: getSuggestedPostScheduleDate(options.suggestedPost.timestamp, this.timeManager.getServerTime())
       } : undefined
     };
@@ -5413,7 +5529,7 @@ export class AppMessagesManager extends AppManager {
     return message;
   }
 
-  private generateReplyHeader(peerId: PeerId, replyTo: InputReplyTo): MessageReplyHeader {
+  private generateReplyHeader(peerId: PeerId, replyTo?: InputReplyTo): MessageReplyHeader | undefined {
     if(!replyTo) {
       return;
     }
@@ -5446,7 +5562,7 @@ export class AppMessagesManager extends AppManager {
     }
 
     const replyWillBeInPeerId = peerId;
-    const replyToPeerId = this.appPeersManager.getPeerId(replyTo.reply_to_peer_id);
+    const replyToPeerId = replyTo.reply_to_peer_id ? this.appPeersManager.getPeerId(replyTo.reply_to_peer_id) : undefined;
     if(replyToPeerId) {
       peerId = replyToPeerId;
     }
@@ -5495,7 +5611,7 @@ export class AppMessagesManager extends AppManager {
     if(replyToPeerId) {
       if(replyToPeerId.isUser() || !this.appPeersManager.isPeerPublic(replyToPeerId)) {
         delete header.reply_to_msg_id;
-        if(!header.quote_rich) header.quote_text ??= (originalMessage as Message.message).message;
+        if(!header.quote_rich) header.quote_text ??= (originalMessage as Message.message)?.message;
       } else {
         header.reply_to_peer_id = this.appPeersManager.getOutputPeer(replyToPeerId);
       }
@@ -5511,7 +5627,7 @@ export class AppMessagesManager extends AppManager {
   }
 
   private generateReplies(peerId: PeerId, replyTo?: InputReplyTo) {
-    let replies: MessageReplies.messageReplies;
+    let replies: MessageReplies.messageReplies | undefined;
     if(this.appPeersManager.isBroadcast(peerId)) {
       const channelFull = this.appProfileManager.getCachedFullChat(peerId.toChatId()) as ChatFull.channelFull;
       if(channelFull?.linked_chat_id) {
@@ -5569,10 +5685,10 @@ export class AppMessagesManager extends AppManager {
     }
 
     const myId = this.appPeersManager.peerId;
-    const fromPeerId = originalMessage.peerId;
+    const fromPeerId = originalMessage.peerId!;
     const isBroadcast = this.appPeersManager.isBroadcast(fromPeerId);
     // * a signed channel post belongs to the channel, not to the user who signed it
-    const fromId = isBroadcast && originalMessage.fromId.isUser() ? fromPeerId : originalMessage.fromId;
+    const fromId = isBroadcast && originalMessage.fromId?.isUser() ? fromPeerId : originalMessage.fromId!;
     const originalFwdFrom = originalMessage.fwd_from;
     if(
       fromId === myId &&
@@ -5592,7 +5708,7 @@ export class AppMessagesManager extends AppManager {
       pFlags: {}
     };
 
-    let privateForwardName: string;
+    let privateForwardName: string | undefined;
     if(fromId.isUser()) {
       const userFull = this.appProfileManager.getCachedFullUser(fromId.toUserId());
       privateForwardName = userFull?.private_forward_name;
@@ -5649,7 +5765,7 @@ export class AppMessagesManager extends AppManager {
     return fwdHeader;
   }
 
-  private getInputMediaWebPage(options: Parameters<AppMessagesManager['sendText']>[0]): InputMedia.inputMediaWebPage {
+  private getInputMediaWebPage(options: Parameters<AppMessagesManager['sendText']>[0]): InputMedia.inputMediaWebPage | undefined {
     if(!options.webPage) {
       return;
     }
@@ -5658,9 +5774,9 @@ export class AppMessagesManager extends AppManager {
       _: 'inputMediaWebPage',
       url: (options.webPage as WebPage.webPage).url,
       pFlags: {
-        force_large_media: options.webPageOptions.largeMedia || undefined,
-        force_small_media: options.webPageOptions.smallMedia || undefined,
-        optional: options.webPageOptions.optional || undefined
+        force_large_media: options.webPageOptions?.largeMedia || undefined,
+        force_small_media: options.webPageOptions?.smallMedia || undefined,
+        optional: options.webPageOptions?.optional || undefined
       }
     };
   }
@@ -5668,7 +5784,7 @@ export class AppMessagesManager extends AppManager {
   private generateOutgoingWebPage(
     message: Message.message,
     options: Parameters<AppMessagesManager['sendText']>[0]
-  ): {media: InputMedia.inputMediaWebPage} | {no_webpage: boolean} | {} {
+  ): {media: InputMedia.inputMediaWebPage} | {no_webpage?: boolean} | {} {
     if(message._ !== 'message') {
       return {};
     }
@@ -5680,8 +5796,8 @@ export class AppMessagesManager extends AppManager {
     message.media = {
       _: 'messageMediaWebPage',
       pFlags: {
-        force_large_media: options.webPageOptions.largeMedia || undefined,
-        force_small_media: options.webPageOptions.smallMedia || undefined
+        force_large_media: options.webPageOptions?.largeMedia || undefined,
+        force_small_media: options.webPageOptions?.smallMedia || undefined
       },
       webpage: options.webPage
     };
@@ -5691,7 +5807,7 @@ export class AppMessagesManager extends AppManager {
     }
 
     return {
-      media: this.getInputMediaWebPage(options)
+      media: this.getInputMediaWebPage(options)!
     };
   }
 
@@ -5719,7 +5835,7 @@ export class AppMessagesManager extends AppManager {
   private generateOutgoingPaidMedia(messages: {media?: MessageMedia}[], stars: number): MessageMedia.messageMediaPaidMedia {
     return {
       _: 'messageMediaPaidMedia',
-      extended_media: messages.map(({media}) => ({_: 'messageExtendedMedia', media})),
+      extended_media: messages.map(({media}) => ({_: 'messageExtendedMedia', media: media!})),
       stars_amount: '' + stars
     };
   }
@@ -5740,39 +5856,138 @@ export class AppMessagesManager extends AppManager {
     }
 
     const chat = this.appPeersManager.getPeer(peerId);
-    return (chat as Chat.channel).admin_rights?.pFlags?.anonymous;
+    return !!(chat as Chat.channel).admin_rights?.pFlags?.anonymous;
   }
 
   public setDialogTopMessage(
     message: MyMessage,
-    dialog: AnyDialog = this.getDialogOnly(message.peerId)
+    dialog?: AnyDialog
   ) {
+    const peerId = message.peerId!;
+    dialog ??= this.getDialogOnly(peerId);
     if(!dialog) {
       return;
     }
 
-    dialog.top_message = message.mid;
+    const mid = message.mid!;
+    dialog.top_message = mid;
+    if(isDialog(dialog) && dialog.topMessageHint !== undefined && dialog.topMessageHint <= mid) {
+      this.clearChannelTopMessageHint(dialog);
+    }
 
     const historyStorage = this.getHistoryStorage(
-      message.peerId,
+      peerId,
       isDialog(dialog) ? undefined : getDialogKey(dialog)
     );
-    historyStorage._maxId = message.mid;
+    historyStorage._maxId = mid;
 
     this.dialogsStorage.generateIndexForDialog(dialog, false, message);
 
-    this.scheduleHandleNewDialogs(message.peerId, dialog);
+    this.scheduleHandleNewDialogs(peerId, dialog);
+  }
+
+  /**
+   * `updateChannelTooLong` names the channel's last message when it comes in place of a new message too big to send:
+   * the chat list takes its date at once, and its preview once it is fetched, while the history, the unread count
+   * and the top message wait for the channel's difference (tdesktop's `HistoryTopMessageHint`). The hint goes when
+   * the top message reaches it, when it is deleted, and with the dialog reloaded.
+   */
+  public applyChannelTopMessageHint({channel_id: channelId, last_msg_id, last_msg_date}: Update.updateChannelTooLong) {
+    if(!last_msg_id || last_msg_date === undefined || !(last_msg_date > 0) || !this.appChatsManager.isInChat(channelId)) {
+      return;
+    }
+
+    const peerId = channelId.toPeerId(true);
+    const dialog = this.getDialogOnly(peerId);
+    const mid = this.appMessagesIdsManager.generateMessageId(last_msg_id, channelId);
+    if(
+      !dialog ||
+      mid <= dialog.top_message ||
+      mid <= (dialog.topMessageHint || 0) ||
+      this.isMessageIdUnavailableByChannelCutoff(peerId, mid) ||
+      this.isMessageDeleted(peerId, mid)
+    ) {
+      return;
+    }
+
+    this.forgetChannelTopMessagePreview(peerId);
+    dialog.topMessageHint = mid;
+    dialog.topMessageHintDate = last_msg_date - this.timeManager.getServerTimeOffset();
+    this.scheduleHandleNewDialogs(peerId, dialog);
+
+    // * one a history load brought is shown as it is
+    if(this.getMessageByPeer(peerId, mid)) {
+      return;
+    }
+
+    this.apiManager.invokeApi('channels.getMessages', {
+      channel: this.appChatsManager.getChannelInput(channelId),
+      id: [{_: 'inputMessageID', id: last_msg_id}]
+    }).catch(noop).then((result) => {
+      if(result) {
+        this.appPeersManager.saveApiPeers(result as MessagesMessages.messagesChannelMessages);
+      }
+
+      // * after the peers: saving them may have reloaded or dropped the channel
+      const dialog = this.getDialogOnly(peerId);
+      if(dialog?.topMessageHint !== mid) {
+        return;
+      }
+
+      const message = (result as MessagesMessages.messagesChannelMessages)?.messages.find((message) => {
+        return message.id === last_msg_id && message._ !== 'messageEmpty';
+      });
+      if(!message) {
+        this.clearChannelTopMessageHint(dialog, true);
+        return;
+      }
+
+      // * the preview is kept apart from the history, as tdesktop's is: the post is in no history and no count until
+      // * the difference brings it, and its deletion goes as that of a message never loaded
+      this.saveMessageApart(message, this.getHintMessagesStorage(peerId));
+      // * a new preview at the same place in the list
+      this.rootScope.dispatchEvent('dialogs_multiupdate', new Map([[peerId, {dialog}]]));
+    });
+  }
+
+  public clearChannelTopMessageHint(dialog: Dialog, reindex?: boolean) {
+    if(dialog.peerId) {
+      this.forgetChannelTopMessagePreview(dialog.peerId);
+    }
+
+    delete dialog.topMessageHint;
+    delete dialog.topMessageHintDate;
+    if(reindex && dialog.peerId) {
+      this.scheduleHandleNewDialogs(dialog.peerId, dialog);
+    }
+  }
+
+  private getHintMessagesStorage(peerId: PeerId) {
+    return this.hintMessagesStorage[peerId] ??= this.createMessageStorage(peerId, 'hint');
+  }
+
+  private forgetChannelTopMessagePreview(peerId: PeerId) {
+    const storage = this.hintMessagesStorage?.[peerId];
+    if(!storage) {
+      return;
+    }
+
+    for(const mid of [...storage.keys()]) {
+      this.deleteMessageFromStorage(storage, mid);
+    }
+
+    delete this.hintMessagesStorage[peerId];
   }
 
   /** The chat is named, not looked up by ids: a temporary id belongs to its chat only. `peerId` is left out only for server ids that find their chat themselves. */
-  public processLocalDeleteMessages(peerId: PeerId, mids: number[], affected?: Pick<MessagesAffectedMessages, 'pts' | 'pts_count'>) {
+  public processLocalDeleteMessages(peerId: PeerId | undefined, mids: number[], affected?: Pick<MessagesAffectedMessages, 'pts' | 'pts_count'>) {
     if(peerId && this.appPeersManager.isChannel(peerId)) {
       this.apiUpdatesManager.processLocalUpdate({
         _: 'updateDeleteChannelMessages',
         channel_id: peerId.toChatId(),
         messages: mids,
-        pts: affected?.pts,
-        pts_count: affected?.pts_count
+        pts: affected?.pts ?? 0,
+        pts_count: affected?.pts_count ?? 0
       });
       return;
     }
@@ -5780,17 +5995,28 @@ export class AppMessagesManager extends AppManager {
     const update: LocalUpdateDeleteMessages = {
       _: 'updateDeleteMessages',
       messages: mids,
-      pts: affected?.pts,
-      pts_count: affected?.pts_count,
+      pts: affected?.pts ?? 0,
+      pts_count: affected?.pts_count ?? 0,
       peerId
     };
     this.apiUpdatesManager.processLocalUpdate(update);
   }
 
-  public cancelPendingMessage(randomId: string, preserveMedia = false) {
-    const pendingData = this.pendingByRandomId[randomId];
+  /**
+   * Takes messages refused together off the screen to be sent again. Returns the `items` (one per message) of those
+   * not deleted since
+   */
+  private takeRefusedBack<T>(messages: Message.message[], items: T[], preserveMedia?: boolean) {
+    const left = new Set(messages.map(({random_id}) => random_id!).filter((randomId) => this.pendingByRandomId[randomId]));
+    const leftItems = items.filter((_, idx) => left.has(messages[idx].random_id!));
+    left.forEach((randomId) => this.cancelPendingMessage(randomId, preserveMedia));
+    return leftItems;
+  }
 
-    if(pendingData) {
+  public cancelPendingMessage(randomId: string | undefined, preserveMedia = false) {
+    const pendingData = randomId ? this.pendingByRandomId[randomId] : undefined;
+
+    if(pendingData && randomId) {
       const {peerId, tempId, storage} = pendingData;
       if(storage.type === 'welcome') {
         this.rejectPendingMessageCallbacks(peerId, tempId, makeError('UPLOAD_CANCELED'));
@@ -5904,13 +6130,14 @@ export class AppMessagesManager extends AppManager {
       return;
     }
 
-    const peerId = message.peerId;
+    const peerId = message.peerId!;
+    const mid = message.mid!;
     const draft = this.gramTransferDrafts.adopt({
       peerId,
-      mid: message.mid,
+      mid,
       out: !!message.pFlags.out,
       action: message.action,
-      held: !!this.getHistoryStorage(peerId).history.findSlice(message.mid),
+      held: !!this.getHistoryStorage(peerId).history.findSlice(mid),
       isSending: (draft) => !!this.getSendingGramTransferDraft(draft.randomId)
     });
 
@@ -5953,6 +6180,10 @@ export class AppMessagesManager extends AppManager {
   public getInboxReadMaxId(peerId: PeerId, threadId?: number) {
     const historyStorage = this.getHistoryStorage(peerId, threadId);
     if(this.isMergedReadCursorThread(peerId, threadId)) {
+      if(historyStorage.readMaxId === undefined) {
+        return undefined;
+      }
+
       const chatHistoryStorage = this.getHistoryStorage(peerId);
       return Math.max(chatHistoryStorage.readMaxId ?? 0, historyStorage.readMaxId);
     }
@@ -5963,10 +6194,15 @@ export class AppMessagesManager extends AppManager {
   public getReadMaxIdIfUnread(peerId: PeerId, threadId?: number) {
     const historyStorage = this.getHistoryStorage(peerId, threadId);
     const readMaxId = this.getInboxReadMaxId(peerId, threadId);
-    const message = this.getMessageByPeer(peerId, historyStorage.maxId);
+    const maxId = historyStorage.maxId;
+    if(readMaxId === undefined || maxId === undefined) {
+      return 0;
+    }
+
+    const message = this.getMessageByPeer(peerId, maxId);
     return getReadMaxIdIfUnread({
       readMaxId,
-      maxId: historyStorage.maxId,
+      maxId,
       topMessageOut: message?.pFlags?.out,
       mergedThread: this.isMergedReadCursorThread(peerId, threadId)
     });
@@ -5990,10 +6226,10 @@ export class AppMessagesManager extends AppManager {
     isEnd: boolean,
     count: number,
     dialogs: Array<Dialog | ForumTopic | SavedDialog>
-  }> {
+  } | null> {
     const log = this.log.bindPrefix('getTopMessages-' + nextRandomUint(16));
     let offsetId = 0;
-    let offsetPeerId: PeerId;
+    let offsetPeerId: PeerId | undefined;
     let offsetIndex = 0;
     query ||= undefined;
 
@@ -6048,7 +6284,7 @@ export class AppMessagesManager extends AppManager {
         result._ === 'messages.savedDialogsNotModified'
       ) return null;
       if(result._ === 'messages.forumTopics') {
-        result = this.dialogsStorage.processTopics(peerId, result) as MessagesForumTopics;
+        result = this.dialogsStorage.processTopics(peerId!, result) as MessagesForumTopics;
       }
 
       log('result', result);
@@ -6078,6 +6314,9 @@ export class AppMessagesManager extends AppManager {
       }
 
       this.saveApiResult(result);
+      if(result._ === 'messages.dialogs' || result._ === 'messages.dialogsSlice') {
+        this.dialogsStorage.applyResponseTopics(result.topics, result.messages);
+      }
 
       let maxSeenIdIncremented = !!offsetDate;
       let hasPrepend = false;
@@ -6096,7 +6335,8 @@ export class AppMessagesManager extends AppManager {
             log('seeding pinned order', folderId, order);
             this.dialogsStorage.handleDialogsPinned(folderId, order);
           } : undefined,
-          settingsAskedAt
+          settingsAskedAt,
+          draftsAskedAt
         );
       }
 
@@ -6130,7 +6370,8 @@ export class AppMessagesManager extends AppManager {
           maxSeenIdIncremented = true;
         }
 
-        if(offsetIndex && getDialogIndex(dialog) > offsetIndex) {
+        const dialogIndex = getDialogIndex(dialog);
+        if(offsetIndex && dialogIndex !== undefined && dialogIndex > offsetIndex) {
           this.scheduleHandleNewDialogs(dialog.peerId, dialog);
           hasPrepend = true;
         }
@@ -6165,10 +6406,13 @@ export class AppMessagesManager extends AppManager {
 
           for(let i = 0; i < peerIds.length; ++i) {
             const peerId = peerIds[i];
-            this.rootScope.dispatchEvent('dialog_unread', {
-              peerId,
-              dialog: this.getDialogOnly(peerId)
-            });
+            const dialog = this.getDialogOnly(peerId);
+            if(dialog) {
+              this.rootScope.dispatchEvent('dialog_unread', {
+                peerId,
+                dialog
+              });
+            }
           }
         });
       }
@@ -6219,7 +6463,7 @@ export class AppMessagesManager extends AppManager {
       const dialogs = items;
       const slicedDialogs = limit === useLimit ? dialogs : dialogs.slice(0, limit);
 
-      if(result._ === 'messages.forumTopics' && !isSearch) {
+      if(result._ === 'messages.forumTopics' && !isSearch && peerId) {
         this.dialogsStorage.updateForumTopicsPaginationOffsets(peerId, result.topics as ForumTopic[]);
       }
 
@@ -6238,13 +6482,13 @@ export class AppMessagesManager extends AppManager {
     let promise: Promise<Awaited<ReturnType<typeof processResult>>>, method: string, params: any;
     if(filterType === FilterType.Forum) {
       // ! topics page by the offsets of the LAST topic of the previous page, in the server's response order: the folder's global offset date is never filled for forums (the list freezes after ~100 topics) and the tail of the locally sorted list can sit far below the loaded frontier. Server search pages by its results' tail; the top message is read from the peer's own storage (a botforum peer is a user, so a by-id lookup could pick another chat's message)
-      const paginationOffsets = !isSearch && this.dialogsStorage.getForumTopicsPaginationOffsets(peerId);
+      const paginationOffsets = !isSearch && this.dialogsStorage.getForumTopicsPaginationOffsets(peerId!);
       const offsetTopicMessage = offsetTopic &&
-        this.getMessageFromStorage(this.getHistoryMessagesStorage(peerId), offsetTopic.top_message);
+        this.getMessageFromStorage(this.getHistoryMessagesStorage(peerId!), offsetTopic.top_message);
       promise = this.apiManager.invokeApiSingleProcess({
         method: method = 'messages.getForumTopics',
         params: params = {
-          peer: this.appPeersManager.getInputPeerById(peerId),
+          peer: this.appPeersManager.getInputPeerById(peerId!),
           limit: useLimit,
           ...(paginationOffsets ? {
             offset_date: paginationOffsets.date,
@@ -6298,7 +6542,8 @@ export class AppMessagesManager extends AppManager {
   }
 
   public async forwardMessagesInner(options: MessageForwardParams) {
-    let {peerId, fromPeerId, mids} = options;
+    let peerId = options.peerId!;
+    let {fromPeerId, mids} = options;
 
     peerId = this.appPeersManager.getPeerMigratedTo(peerId) || peerId;
     mids = mids.slice().sort((a, b) => a - b);
@@ -6374,7 +6619,7 @@ export class AppMessagesManager extends AppManager {
       }
 
       const replyToMid = (originalMessage.reply_to as MessageReplyHeader.messageReplyHeader)?.reply_to_msg_id;
-      const replyToMessageIdx = mids.indexOf(replyToMid);
+      const replyToMessageIdx = replyToMid !== undefined ? mids.indexOf(replyToMid) : -1;
       if(replyToMid && replyToMessageIdx !== -1) {
         const newReplyToMid = newMids[replyToMessageIdx];
         message.reply_to = {
@@ -6481,7 +6726,7 @@ export class AppMessagesManager extends AppManager {
       from_peer: this.appPeersManager.getInputPeerById(fromPeerId),
       from_ephemeral: options.fromEphemeral || undefined,
       id: forwardIds,
-      random_id: newMessages.map((message) => message.random_id),
+      random_id: newMessages.map((message) => message.random_id!),
       to_peer: this.appPeersManager.getInputPeerById(peerId),
       with_my_score: options.withMyScore,
       silent: options.silent,
@@ -6511,10 +6756,9 @@ export class AppMessagesManager extends AppManager {
         messageCount: newMessages.length,
         paidStars,
         repayCallback: (override) => {
-          newMessages.forEach(message => {
-            this.cancelPendingMessage(message.random_id);
-          });
-          this.forwardMessagesInner({...options, mids, ...override});
+          const refusedMids = this.takeRefusedBack(newMessages, mids);
+          this.forwardMessagesInner({...options, ...override, mids: refusedMids});
+          return refusedMids.length;
         },
         reservationId: options.confirmedPaymentResult?.reservationId
       });
@@ -6567,7 +6811,8 @@ export class AppMessagesManager extends AppManager {
     const regularMids: number[] = [];
     for(const mid of options.mids) {
       const message = this.getMessageByPeer(options.fromPeerId, mid);
-      if(isAnchoredEphemeralMessage(message)) {
+      // deleted since it was chosen
+      if(!message || isAnchoredEphemeralMessage(message)) {
         continue;
       }
 
@@ -6579,6 +6824,12 @@ export class AppMessagesManager extends AppManager {
       }
     }
 
+    const {confirmedPaymentResult} = options;
+    const skippedCount = options.mids.length - regularMids.length - ephemeralMids.length;
+    if(skippedCount && confirmedPaymentResult?.reservationId) {
+      this.apiUpdatesManager.releaseReservedStars(confirmedPaymentResult.reservationId, skippedCount * confirmedPaymentResult.starsAmount);
+    }
+
     options = {...options, mids: [...regularMids, ...ephemeralMids]};
     if(!options.mids.length) {
       return;
@@ -6588,7 +6839,7 @@ export class AppMessagesManager extends AppManager {
       options.replyToMsgId &&
       (
         this.isEphemeralMessageId(options.replyToMsgId) ||
-        this.isEphemeralMessage(this.getMessageByPeer(options.peerId, options.replyToMsgId))
+        this.isEphemeralMessage(this.getMessageByPeer(options.peerId ?? NULL_PEER_ID, options.replyToMsgId))
       )
     ) {
       return;
@@ -6619,7 +6870,7 @@ export class AppMessagesManager extends AppManager {
           ...options,
           allowDropRichAuthor,
           peerId,
-          fromPeerId: _channelId ? channelId.toPeerId(true) : this.getMessageByPeer(fromPeerId, mids[0]).peerId,
+          fromPeerId: _channelId ? _channelId.toPeerId(true) : this.getMessageByPeer(fromPeerId, mids[0])?.peerId ?? (channelId ? this.getMigration(fromPeerId)?.prev : undefined) ?? fromPeerId,
           mids,
           fromEphemeral: false
         });
@@ -6629,7 +6880,7 @@ export class AppMessagesManager extends AppManager {
     return Promise.all(promises).then(noop);
   }
 
-  public generateEmptyMessage(mid: number): Message.message | Message.messageService {
+  public generateEmptyMessage(mid: number): Message.message | Message.messageService | undefined {
     return undefined;
   }
 
@@ -6640,15 +6891,17 @@ export class AppMessagesManager extends AppManager {
       }
 
       const {uploadingFileName} = message;
-      if(uploadingFileName?.length > 1) {
+      if(uploadingFileName && uploadingFileName.length > 1) {
         uploadingFileName.forEach((name) => {
           this.apiFileManager.cancelDownload(name);
         });
       }
 
+      const peerId = message.peerId!;
+      const mid = message.mid!;
       // * in the storage the send put it into; one no longer there (its send called off) is not put back
-      const storage = this.getMessagesStorage(message.storageKey ?? this.getHistoryMessagesStorage(message.peerId));
-      if(storage.has(message.mid)) this.modifyMessage(message, (message) => {
+      const storage = this.getMessagesStorage(message.storageKey ?? this.getHistoryMessagesStorage(peerId));
+      if(storage.has(mid)) this.modifyMessage(message, (message) => {
         if(error) {
           message.error = error;
           message.repayRequest = repayRequest;
@@ -6659,18 +6912,18 @@ export class AppMessagesManager extends AppManager {
       }, storage, true);
 
       if(error) {
-        this.rootScope.dispatchEvent('message_error', {storageKey: message.storageKey, peerId: message.peerId, tempId: message.mid, error});
+        this.rootScope.dispatchEvent('message_error', {storageKey: message.storageKey, peerId, tempId: mid, error});
 
-        const dialog = this.getDialogOnly(message.peerId);
+        const dialog = this.getDialogOnly(peerId);
         if(dialog) {
-          this.rootScope.dispatchEvent('dialog_unread', {peerId: message.peerId, dialog});
+          this.rootScope.dispatchEvent('dialog_unread', {peerId, dialog});
         }
       }
     });
   }
 
   private onMessageModification(message: MyMessage, storage?: MessagesStorage | MessagesStorageKey) {
-    this.setMessageToStorage(storage ?? this.getHistoryMessagesStorage(message.peerId), message);
+    this.setMessageToStorage(storage ?? this.getHistoryMessagesStorage(message.peerId!), message);
   }
 
   public updateMessageContextForDeletion(message: MyMessage, deletion?: boolean, newMid?: number) {
@@ -6679,16 +6932,17 @@ export class AppMessagesManager extends AppManager {
       return;
     }
 
+    const mid = message.mid!;
     let deleted = false;
     const {searchStorages} = context;
     searchStorages?.forEach((searchStorage) => {
-      if(!deletion && searchStorage.filterMessage(message)) {
+      if(!deletion && searchStorage.filterMessage?.(message)) {
         return;
       }
 
       deleted = true;
 
-      searchStorage.history.delete(message.mid);
+      searchStorage.history.delete(mid);
       if(searchStorage.count) {
         searchStorage.count = Math.max(0, searchStorage.count - 1);
       }
@@ -6696,7 +6950,7 @@ export class AppMessagesManager extends AppManager {
       searchStorages.delete(searchStorage);
 
       if(this.historyMaxIdSubscribed.has(searchStorage.key) && !newMid) {
-        this.rootScope.dispatchEvent('history_delete_key', {historyKey: searchStorage.key, mid: message.mid});
+        this.rootScope.dispatchEvent('history_delete_key', {historyKey: searchStorage.key, mid});
       }
     });
 
@@ -6709,7 +6963,7 @@ export class AppMessagesManager extends AppManager {
     }
 
     if(!Object.keys(context).length) {
-      delete this.references[message.peerId + '_' + message.mid];
+      delete this.references[message.peerId + '_' + mid];
     }
   }
 
@@ -6719,7 +6973,7 @@ export class AppMessagesManager extends AppManager {
     }
 
     const threadId = getMessageThreadId(message);
-    const searchStorages = this.searchesStorage[message.peerId];
+    const searchStorages = this.searchesStorage[message.peerId!];
     if(!searchStorages) {
       return;
     }
@@ -6727,20 +6981,20 @@ export class AppMessagesManager extends AppManager {
     const context = this.getReferenceContextByMessage(message, true);
     const contextSearchStorages = context?.searchStorages;
 
-    const searchStorages2 = filterUnique([searchStorages[undefined as number], searchStorages[threadId]].filter(Boolean));
+    const searchStorages2 = filterUnique([searchStorages['undefined'], searchStorages[String(threadId)]].filter(Boolean));
     searchStorages2.forEach((searchStorages) => {
       for(const key in searchStorages) {
         const searchStorage = searchStorages[key];
-        if(contextSearchStorages?.has(searchStorage)) {
+        if(!searchStorage || contextSearchStorages?.has(searchStorage)) {
           continue;
         }
 
-        if(!searchStorage.filterMessage(message)) {
+        if(!searchStorage.filterMessage?.(message)) {
           continue;
         }
 
         const {first, last} = searchStorage.history;
-        const {mid} = message;
+        const mid = message.mid!;
 
         let inserted = true;
         if(first.isEnd(SliceEnd.Both) && first[0] === undefined) {
@@ -6752,7 +7006,7 @@ export class AppMessagesManager extends AppManager {
         } else {
           const found = searchStorage.history.findSliceOffset(mid);
           const slice = found?.slice || [] as number[];
-          const lowerIndex = slice.findIndex((_mid) => mid > _mid);
+          const lowerIndex = slice.findIndex((_mid: number) => mid > _mid);
           const lowerValue = slice[lowerIndex];
           const higherValue = slice[lowerIndex - 1];
           if(lowerValue && higherValue) {
@@ -6764,11 +7018,11 @@ export class AppMessagesManager extends AppManager {
         }
 
         if(inserted) {
-          searchStorage.onMidInsertion(mid);
-          ++searchStorage.count;
+          searchStorage.onMidInsertion?.(mid);
+          searchStorage.count = (searchStorage.count ?? 0) + 1;
         }
 
-        this.log('inserting message for search filter', message.mid, key);
+        this.log('inserting message for search filter', mid, key);
       }
     });
   }
@@ -6816,7 +7070,8 @@ export class AppMessagesManager extends AppManager {
     [
       this.messagesStorageByPeerId,
       this.scheduledMessagesStorage,
-      this.welcomeMessagesStorage
+      this.welcomeMessagesStorage,
+      this.hintMessagesStorage
     ].forEach((storages) => {
       for(const key in storages) {
         const storage = storages[key];
@@ -6883,6 +7138,7 @@ export class AppMessagesManager extends AppManager {
     const peerId: PeerId = +s[0];
     const type: MessagesStorageType = s[1] as any;
     if(type === 'welcome') return this.getWelcomeMessagesStorage(peerId);
+    if(type === 'hint') return this.getHintMessagesStorage(peerId);
     return type === 'scheduled' ? this.getScheduledMessagesStorage(peerId) : this.getHistoryMessagesStorage(peerId);
   }
 
@@ -6904,7 +7160,7 @@ export class AppMessagesManager extends AppManager {
   public setMessageToStorage(storage: MessagesStorage | MessagesStorageKey, message: MyMessage) {
     storage = this.getMessagesStorage(storage);
 
-    const {mid} = message;
+    const mid = message.mid!;
     if(
       storage?.type === 'history' &&
       isGlobalHistoryMessageId(mid) &&
@@ -6933,7 +7189,7 @@ export class AppMessagesManager extends AppManager {
       storage?.type === 'history' &&
       isGlobalHistoryMessageId(mid) &&
       storage.peerId !== GLOBAL_HISTORY_PEER_ID &&
-      !this.isDeliveredEphemeralMessage(message)
+      !(message && this.isDeliveredEphemeralMessage(message))
     ) {
       const globalStorage = this.getGlobalHistoryMessagesStorage();
       this.deleteMessageFromStorage(globalStorage, mid);
@@ -6949,11 +7205,6 @@ export class AppMessagesManager extends AppManager {
 
     storage?.sentFromTempId?.delete(mid);
     return storage?.delete(mid);
-  }
-
-  public deleteMessageFromHistoryStorage(peerId: PeerId, mid: number) {
-    const storage = this.getHistoryMessagesStorage(peerId);
-    return this.deleteMessageFromStorage(storage, mid);
   }
 
   private createMessageStorage(peerId: PeerId, type: MessagesStorageType) {
@@ -7026,7 +7277,7 @@ export class AppMessagesManager extends AppManager {
 
   public cantForwardDeleteMids(storageKey: MessagesStorageKey, mids: number[]) {
     const storage = this.getMessagesStorage(storageKey);
-    let cantForward = !mids.length, cantDelete = !mids.length;
+    let cantForward = !mids.length, cantDelete = !mids.length, cantSend = !mids.length;
     for(const mid of mids) {
       const message = this.getMessageFromStorage(storage, mid);
       if(!cantForward) {
@@ -7037,10 +7288,12 @@ export class AppMessagesManager extends AppManager {
         cantDelete = !this.canDeleteMessage(message);
       }
 
-      if(cantForward && cantDelete) break;
+      cantSend ||= !!getPaidSuggestedPostType(message);
+
+      if(cantForward && cantDelete && cantSend) break;
     }
 
-    return {cantForward, cantDelete};
+    return {cantForward, cantDelete, cantSend};
   }
 
   public reloadConversationOrTopic(peerId: PeerId, threadId?: number) {
@@ -7060,11 +7313,11 @@ export class AppMessagesManager extends AppManager {
     return this.reloadConversationsPeers.has(peerId) || isDialogToReload(this.newDialogsToHandle.get(peerId));
   }
 
-  public reloadConversation(inputPeer?: PeerId | InputPeer): CancellablePromise<Dialog>;
-  public reloadConversation(inputPeer: PeerId | InputPeer, useThrottled?: boolean): CancellablePromise<Dialog>;
-  public reloadConversation(inputPeer: PeerId | InputPeer, useThrottled?: boolean) {
+  public reloadConversation(): Promise<void>;
+  public reloadConversation(inputPeer: PeerId | InputPeer, useThrottled?: boolean): CancellablePromise<Dialog | undefined>;
+  public reloadConversation(inputPeer?: PeerId | InputPeer, useThrottled?: boolean): Promise<any> {
     const log = this.log.bindPrefix('reloadConversation');
-    let promise: CancellablePromise<Dialog>;
+    let promise: CancellablePromise<Dialog | undefined> | undefined;
     if(inputPeer !== undefined) {
       const peerId = this.appPeersManager.getPeerId(inputPeer);
 
@@ -7164,7 +7417,7 @@ export class AppMessagesManager extends AppManager {
             }
 
             const obj = reloadConversationsPeers.get(peerId);
-            obj.promise.resolve(dialog as Dialog);
+            obj?.promise.resolve(dialog as Dialog);
             reloadConversationsPeers.delete(peerId);
           });
           return;
@@ -7277,7 +7530,7 @@ export class AppMessagesManager extends AppManager {
         pts_count: affectedHistory.pts_count
       });
 
-      let scope: MessageScopeFilter;
+      let scope: MessageScopeFilter | undefined;
       const deletedMids: number[] = [];
       if(!affectedHistory.offset) {
         if(monoforumThreadId) {
@@ -7297,9 +7550,10 @@ export class AppMessagesManager extends AppManager {
         scope = {...scope, minDate, maxDate};
       }
 
-      const filterMessage = scope && ((message: MyMessage) => isInMessageScope(message, scope));
-      if(filterMessage) {
-        this.deleteKeptOfMessages(peerId, scope);
+      const currentScope = scope;
+      const filterMessage = currentScope && ((message: MyMessage) => isInMessageScope(message, currentScope));
+      if(filterMessage && currentScope) {
+        this.deleteKeptOfMessages(peerId, currentScope);
         const messagesStorage = this.getHistoryMessagesStorage(peerId);
         const ephemeralIds: number[] = [];
         for(const [mid, message] of messagesStorage) {
@@ -7341,14 +7595,17 @@ export class AppMessagesManager extends AppManager {
     let method: 'messages.deleteSavedHistory' | 'channels.deleteParticipantHistory' | 'messages.deleteHistory' | 'messages.deleteTopicHistory';
     let params: MessagesDeleteSavedHistory | ChannelsDeleteParticipantHistory | MessagesDeleteHistory | MessagesDeleteTopicHistory;
     const options = recursion ? {overwrite: true} : undefined;
+    // the days are this device's, as the dates of the kept messages (`processResult`)
+    const min_date = minDate && this.timeManager.toServerTime(minDate);
+    const max_date = maxDate && this.timeManager.toServerTime(maxDate);
     if(monoforumThreadId) {
       method = 'messages.deleteSavedHistory';
       params = {
         parent_peer: this.appPeersManager.getInputPeerById(peerId),
         peer: this.appPeersManager.getInputPeerById(monoforumThreadId),
         max_id: 0,
-        min_date: minDate,
-        max_date: maxDate
+        min_date,
+        max_date
       };
     } else if(participantPeerId) {
       method = 'channels.deleteParticipantHistory';
@@ -7363,16 +7620,16 @@ export class AppMessagesManager extends AppManager {
         revoke,
         peer: this.appPeersManager.getInputPeerById(peerId),
         max_id: 0,
-        min_date: minDate,
-        max_date: maxDate
+        min_date,
+        max_date
       };
     } else if(isSavedDialog) {
       method = 'messages.deleteSavedHistory';
       params = {
         peer: this.appPeersManager.getInputPeerById(threadOrSavedId),
         max_id: 0,
-        min_date: minDate,
-        max_date: maxDate
+        min_date,
+        max_date
       };
     } else {
       method = 'messages.deleteTopicHistory';
@@ -7462,6 +7719,7 @@ export class AppMessagesManager extends AppManager {
       }
 
       if(!threadOrSavedId) {
+        this.cancelRepayRequestsOfPeer(peerId);
         this.flushStoragesByPeerId(peerId);
         // here, not in flushStoragesByPeerId: that one also runs when a channel only reloads (a deleted chat's go with
         // its dialog, dropDialogOnDeletion)
@@ -7471,6 +7729,7 @@ export class AppMessagesManager extends AppManager {
       }
 
       if(justClear) {
+        this.clearSearchCountersCache(peerId);
         this.rootScope.dispatchEvent('dialog_flush', {peerId, dialog: this.getDialogOnly(peerId)});
       } else {
         const key = this.getTypingKey(peerId, threadOrSavedId);
@@ -7491,6 +7750,7 @@ export class AppMessagesManager extends AppManager {
   }
 
   public flushStoragesByPeerId(peerId: PeerId) {
+    this.forgetChannelTopMessagePreview(peerId);
     this.invalidateRichMessagesByPeerId(peerId);
     this.appTranslationsManager.resetPeerTranslations(peerId);
     this.clearStreamedMessageDraftsForPeer(peerId);
@@ -7576,9 +7836,11 @@ export class AppMessagesManager extends AppManager {
       this.getPinnedMessage(peerId, threadId)
     ])
     .then(([state, pinned]) => {
-      state.hiddenPinnedMessages[getPinnedMessagesKey(peerId, threadId)] = pinned.maxId;
-      this.appStateManager.pushToState('hiddenPinnedMessages', state.hiddenPinnedMessages);
-      this.rootScope.dispatchEvent('peer_pinned_hidden', {peerId, threadId, maxId: pinned.maxId});
+      if(pinned.maxId !== undefined) {
+        state.hiddenPinnedMessages[getPinnedMessagesKey(peerId, threadId)] = pinned.maxId;
+        this.appStateManager.pushToState('hiddenPinnedMessages', state.hiddenPinnedMessages);
+        this.rootScope.dispatchEvent('peer_pinned_hidden', {peerId, threadId, maxId: pinned.maxId});
+      }
     });
   }
 
@@ -7596,12 +7858,14 @@ export class AppMessagesManager extends AppManager {
     if(p.promise) return p.promise;
     else if(p.maxId || p.count !== undefined) return Promise.resolve(p);
 
+    const isMonoforumThread = !!threadId && this.appPeersManager.isMonoforum(peerId);
     return p.promise = Promise.resolve(this.getHistory({
       peerId,
       inputFilter: {_: 'inputMessagesFilterPinned'},
       offsetId: 0,
       limit: 1,
-      threadId
+      threadId: isMonoforumThread ? undefined : threadId,
+      monoforumThreadId: isMonoforumThread ? threadId : undefined
     })).then((result) => {
       p.count = result.count;
       p.maxId = result.history[0];
@@ -7639,9 +7903,11 @@ export class AppMessagesManager extends AppManager {
   }
 
   public unpinAllMessages(peerId: PeerId, threadId?: number): Promise<boolean> {
+    const isMonoforumThread = !!threadId && this.appPeersManager.isMonoforum(peerId);
     return this.apiManager.invokeApiSingle('messages.unpinAllMessages', {
       peer: this.appPeersManager.getInputPeerById(peerId),
-      top_msg_id: threadId ? getServerMessageId(threadId) : undefined
+      top_msg_id: threadId && !isMonoforumThread ? getServerMessageId(threadId) : undefined,
+      saved_peer_id: isMonoforumThread ? this.appPeersManager.getInputPeerById(threadId) : undefined
     }).then((affectedHistory) => {
       this.apiUpdatesManager.processLocalUpdate({
         _: 'updatePts',
@@ -7689,7 +7955,7 @@ export class AppMessagesManager extends AppManager {
     const storage = this.groupedMessagesStorage[message.grouped_id];
     let minMid = Number.MAX_SAFE_INTEGER;
     for(const message of storage.values()) {
-      if(message.mid < minMid) {
+      if(message.mid !== undefined && message.mid < minMid) {
         minMid = message.mid;
       }
     }
@@ -7709,14 +7975,16 @@ export class AppMessagesManager extends AppManager {
 
   public getMidsByMessage(message: Message) {
     if(!message) return [];
-    else if((message as Message.message).grouped_id) return this.getMidsByGroupedId((message as Message.message).grouped_id);
-    else return [message.mid];
+    const groupedId = (message as Message.message).grouped_id;
+    if(groupedId) return this.getMidsByGroupedId(groupedId);
+    return message.mid !== undefined ? [message.mid] : [];
   }
 
   public filterMessages(message: MyMessage, verify: (message: MyMessage) => boolean) {
     const out: MyMessage[] = [];
-    if((message as Message.message).grouped_id) {
-      const storage = this.groupedMessagesStorage[(message as Message.message).grouped_id];
+    const groupedId = (message as Message.message).grouped_id;
+    if(groupedId) {
+      const storage = this.groupedMessagesStorage[groupedId];
       for(const message of storage.values()) {
         if(verify(message)) {
           out.push(message);
@@ -7743,7 +8011,7 @@ export class AppMessagesManager extends AppManager {
       topMessage = tempMid;
     }
 
-    const channelId = this.appPeersManager.isChannel(peerId) ? peerId.toChatId() : undefined;
+    const channelId = this.appPeersManager.isChannel(peerId) ? peerId.toChatId() : 0;
     const newMid = this.appMessagesIdsManager.generateTempMessageId(topMessage, channelId);
     if(!tempMid || newMid > tempMid) {
       this.tempMids[peerId] = newMid;
@@ -7754,13 +8022,21 @@ export class AppMessagesManager extends AppManager {
 
   public setMessageUnreadByDialog(
     message: MyMessage,
-    dialog: AnyDialog = this.getDialogOnly(message.peerId)
+    dialog?: AnyDialog
   ) {
-    if(isSavedDialog(dialog)) {
+    dialog ??= this.getDialogOnly(message.peerId!);
+    if(!dialog || isSavedDialog(dialog)) {
       return;
     }
 
     if(dialog && message.mid) {
+      // a thread of a channel's direct messages is read apart from its dialog
+      const monoforumThreadId = message.pFlags.out ? undefined : this.getMonoforumThreadId(message.peerId!, message.saved_peer_id);
+      const threadReadMaxId = monoforumThreadId && this.threadsStorage[message.peerId!]?.[monoforumThreadId]?.readMaxId;
+      if(threadReadMaxId && message.mid <= threadReadMaxId) {
+        return;
+      }
+
       if(message.mid > dialog[message.pFlags.out ?
         'read_outbox_max_id' :
         'read_inbox_max_id']) {
@@ -7866,31 +8142,34 @@ export class AppMessagesManager extends AppManager {
       if(replies.read_max_id) replies.read_max_id = this.appMessagesIdsManager.generateMessageId(replies.read_max_id, replies.channel_id);
     }
 
-    if(!overwriting) {
+    // * "when online" is a mark, not a time: moved by a second, it would read as a day in 2038
+    if(!overwriting && message.date !== SEND_WHEN_ONLINE_TIMESTAMP) {
       message.date -= this.timeManager.getServerTimeOffset();
     }
 
     const myId = this.appPeersManager.peerId;
 
-    const fwdHeader = isMessage && (message as Message.message).fwd_from;
+    const fwdHeader = isMessage ? (message as Message.message).fwd_from : undefined;
 
     message.peerId = peerId;
     if(peerId === myId/*  && !message.from_id && !message.fwd_from */) {
       if(isMessage && !message.saved_peer_id) {
-        let peerId: PeerId;
+        let savedPeerId: PeerId | undefined;
         if(!fwdHeader) {
-          peerId = myId;
+          savedPeerId = myId;
         } else if(fwdHeader.saved_from_peer) {
           message.saved_peer_id = fwdHeader.saved_from_peer;
         } else if(fwdHeader.from_id) {
-          peerId = myId;
+          savedPeerId = myId;
         } else if(fwdHeader.from_name) {
-          peerId = HIDDEN_PEER_ID;
+          savedPeerId = HIDDEN_PEER_ID;
         } else {
-          peerId = myId;
+          savedPeerId = myId;
         }
 
-        message.saved_peer_id ||= this.appPeersManager.getOutputPeer(peerId);
+        if(!message.saved_peer_id && savedPeerId !== undefined) {
+          message.saved_peer_id = this.appPeersManager.getOutputPeer(savedPeerId);
+        }
       }
 
       const fromId = (fwdHeader?.saved_from_id/*  && (this.appPeersManager.getPeerId(fwdHeader.saved_from_id) !== myId && fwdHeader.saved_from_id) */) || fwdHeader?.from_id;
@@ -7903,7 +8182,7 @@ export class AppMessagesManager extends AppManager {
 
     this.setMessageUnreadByDialog(message);
 
-    if(fwdHeader) {
+    if(message._ === 'message' && fwdHeader) {
       this.normalizeForwardHeaderMessageIds(fwdHeader);
 
       const peer = fwdHeader.saved_from_peer || fwdHeader.from_id;
@@ -7914,7 +8193,7 @@ export class AppMessagesManager extends AppManager {
         message.savedFrom = savedFromPeerId + '_' + savedFromMid;
       }
 
-      message.fwdFromId = this.appPeersManager.getPeerId(fwdHeader.from_id);
+      message.fwdFromId = fwdHeader.from_id ? this.appPeersManager.getPeerId(fwdHeader.from_id) : NULL_PEER_ID;
 
       if(!overwriting) {
         const offset = this.timeManager.getServerTimeOffset();
@@ -7936,11 +8215,11 @@ export class AppMessagesManager extends AppManager {
     if(!isMessage && message.action) {
       const action = message.action as MessageAction;
       const suffix = message.fromId === this.appUsersManager.getSelf().id ? 'You' : '';
-      let migrateFrom: PeerId, migrateTo: PeerId;
+      let migrateFrom: PeerId | undefined, migrateTo: PeerId | undefined;
 
       if((action as MessageAction.messageActionChatEditPhoto).photo) {
         (action as MessageAction.messageActionChatEditPhoto).photo =
-          this.appPhotosManager.savePhoto((action as MessageAction.messageActionChatEditPhoto).photo, mediaContext);
+          this.appPhotosManager.savePhoto((action as MessageAction.messageActionChatEditPhoto).photo, mediaContext)!;
       }
 
       if('document' in action) {
@@ -8056,7 +8335,7 @@ export class AppMessagesManager extends AppManager {
             (action.duration !== undefined ? (message.pFlags.out ? 'out_' : 'in_') : '') +
             (
               action.duration !== undefined ? 'ok' : (
-                action.reason._ === 'phoneCallDiscardReasonMissed' ?
+                action.reason?._ === 'phoneCallDiscardReasonMissed' ?
                   'missed' :
                   'cancelled'
               )
@@ -8101,10 +8380,12 @@ export class AppMessagesManager extends AppManager {
   }
 
   private reportMessageDelivery(message: Message.message) {
-    const {peerId, mid} = message;
+    const peerId = message.peerId!;
+    const mid = message.mid!;
     const key = `${peerId}_${mid}`;
     if(
       this.reportedDeliveries.has(key) ||
+      !message.report_delivery_until_date ||
       message.report_delivery_until_date <= this.timeManager.getServerTime() ||
       this.isEphemeralMessage(message) ||
       !getServerMessageId(mid)
@@ -8185,12 +8466,14 @@ export class AppMessagesManager extends AppManager {
       }
 
       case 'messageMediaPhoto': {
-        media.photo = this.appPhotosManager.savePhoto(media.photo, mediaContext);
+        if(media.photo) {
+          media.photo = this.appPhotosManager.savePhoto(media.photo, mediaContext);
+        }
         break;
       }
 
       case 'messageMediaPoll': {
-        const result = this.appPollsManager.savePoll(media.poll, media.results, message.peerId && message as Message.message);
+        const result = this.appPollsManager.savePoll(media.poll, media.results, message.peerId ? message as Message.message : undefined);
         media.poll = result.poll;
         media.results = result.results;
         if(media.attached_media) {
@@ -8209,11 +8492,15 @@ export class AppMessagesManager extends AppManager {
       }
 
       case 'messageMediaWebPage': {
-        const messageKey = message.peerId ? this.appWebPagesManager.getMessageKeyForPendingWebPage(message.peerId, message.mid, isScheduled) : undefined;
-        media.webpage = this.appWebPagesManager.saveWebPage(media.webpage, messageKey, mediaContext);
+        const messageKey = message.peerId && message.mid !== undefined ?
+          this.appWebPagesManager.getMessageKeyForPendingWebPage(message.peerId, message.mid, isScheduled) :
+          undefined;
+        const webPage = this.appWebPagesManager.saveWebPage(media.webpage, messageKey, mediaContext);
 
-        if(!media.webpage) {
+        if(!webPage) {
           delete message[key];
+        } else {
+          media.webpage = webPage;
         }
 
         break;
@@ -8225,11 +8512,15 @@ export class AppMessagesManager extends AppManager {
       }
 
       case 'messageMediaInvoice': {
-        media.photo = this.appWebDocsManager.saveWebDocument(media.photo);
+        if(media.photo) {
+          media.photo = this.appWebDocsManager.saveWebDocument(media.photo);
+        }
         const extendedMedia = media.extended_media;
         if(extendedMedia?._ === 'messageExtendedMedia') {
           const extendedMediaMedia = extendedMedia.media;
-          (extendedMediaMedia as MessageMedia.messageMediaPhoto).photo = this.appPhotosManager.savePhoto((extendedMediaMedia as MessageMedia.messageMediaPhoto).photo, mediaContext);
+          if((extendedMediaMedia as MessageMedia.messageMediaPhoto).photo) {
+            (extendedMediaMedia as MessageMedia.messageMediaPhoto).photo = this.appPhotosManager.savePhoto((extendedMediaMedia as MessageMedia.messageMediaPhoto).photo!, mediaContext);
+          }
           (extendedMediaMedia as MessageMedia.messageMediaDocument).document = this.appDocsManager.saveDoc((extendedMediaMedia as MessageMedia.messageMediaDocument).document, mediaContext);
         }
         break;
@@ -8237,7 +8528,9 @@ export class AppMessagesManager extends AppManager {
 
       case 'messageMediaStory': {
         const cache = this.appStoriesManager.getPeerStoriesCache(this.appPeersManager.getPeerId(media.peer));
-        media.story = this.appStoriesManager.saveStoryItems([media.story], cache)[0];
+        if(media.story) {
+          media.story = this.appStoriesManager.saveStoryItems([media.story], cache)[0];
+        }
         break;
       }
 
@@ -8273,8 +8566,8 @@ export class AppMessagesManager extends AppManager {
           messages.splice(index, 1);
         }
       });
+      this.saveMessages(result.messages);
     }
-    this.saveMessages(result.messages);
   }
 
   private isMessageUnavailableByChannelCutoff(message: Message) {
@@ -8333,10 +8626,10 @@ export class AppMessagesManager extends AppManager {
 
     richMessage.photos = (richMessage.photos || [])
     .map((photo) => this.appPhotosManager.savePhoto(photo, mediaContext))
-    .filter(Boolean);
+    .filter((photo): photo is MyPhoto => !!photo);
     richMessage.documents = (richMessage.documents || [])
     .map((document) => this.appDocsManager.saveDoc(document, mediaContext))
-    .filter(Boolean);
+    .filter((document): document is MyDocument => !!document);
 
     const blocks: PageBlock[] = [...(richMessage.blocks || [])];
     // * one by one: a spread of a block's tens of thousands of children overflows the stack
@@ -8374,7 +8667,7 @@ export class AppMessagesManager extends AppManager {
   }
 
   public releaseRichMessage(
-    richMessage: RichMessage,
+    richMessage: RichMessage | undefined,
     mediaContext: ReferenceContext,
     preserveTemporaryMedia = false,
     preservedRichMessage?: RichMessage
@@ -8595,7 +8888,8 @@ export class AppMessagesManager extends AppManager {
         let position = tempId;
         for(const id of mids) {
           if(id <= tempId) break;
-          if(storage.sentFromTempId?.get(id) < tempId) {
+          const sentFromTemp = storage.sentFromTempId?.get(id);
+          if(sentFromTemp !== undefined && sentFromTemp < tempId) {
             position = id;
             break;
           }
@@ -8632,25 +8926,33 @@ export class AppMessagesManager extends AppManager {
       return;
     }
 
-    let goodMessage: Message.message | Message.messageService;
+    let goodMessage: Message.message | Message.messageService | undefined;
     const myPeerId = this.appPeersManager.peerId;
     for(const mid of mids) {
       let message = this.getMessageByPeer(peerId, mid);
+      if(!message) {
+        continue;
+      }
       const good = forReply ?
         canReplyToMessage(message) :
         (myPeerId === peerId ? message.fromId === myPeerId : message.pFlags.out);
 
       if(good) {
         // A quick ↑ can beat the server id. Don't edit an older message or open an editor long after the keypress.
-        if(!forReply && message.pending && !message.error && this.pendingByRandomId[message.random_id] &&
+        if(!forReply && message.pending && !message.error && message.random_id && this.pendingByRandomId[message.random_id] &&
           this.canMessageBeEdited(message, 'text')) {
           const confirmed = await withTimeout(this.invokeAfterMessageIsSent(peerId, mid, 'arrowEdit', async(sent) => sent), deadline - Date.now()).catch(noop);
           if(!confirmed) return;
           message = confirmed;
         }
 
-        if(forReply || await this.canEditMessage(message, 'text')) {
-          goodMessage = this.getGroupsFirstMessage(message as Message.message);
+        const firstMessage = this.getGroupsFirstMessage(message as Message.message);
+        if(
+          forReply ||
+          // * an album is edited by its first message, which can have its media being replaced on its own
+          (await this.canEditMessage(message, 'text') && (firstMessage === message || await this.canEditMessage(firstMessage, 'text')))
+        ) {
+          goodMessage = firstMessage;
           break;
         }
       }
@@ -8673,7 +8975,7 @@ export class AppMessagesManager extends AppManager {
   }
 
   // The server interprets an empty `mids` array as a report of the peer itself.
-  public reportMessages(peerId: PeerId, mids: number[], option: Uint8Array, message?: string) {
+  public reportMessages(peerId: PeerId, mids: number[], option: Uint8Array, message = '') {
     const ephemeralMids = mids.filter((mid) => {
       const message = this.getMessageByPeer(peerId, mid);
       return this.isEphemeralMessageId(mid) ||
@@ -8700,7 +9002,7 @@ export class AppMessagesManager extends AppManager {
     mids = mids.filter((mid) => {
       if(this.isEphemeralMessageId(mid)) return false;
       const message = this.getMessageByPeer(peerId, mid);
-      return !this.isEphemeralMessage(message) && !isLocalMessage(message);
+      return !this.isEphemeralMessage(message) && !(message && isLocalMessage(message));
     });
     if(!mids.length) {
       return Promise.resolve();
@@ -8843,17 +9145,17 @@ export class AppMessagesManager extends AppManager {
     }
 
     if(isTopic) {
-      return this.updatePinnedForumTopic(peerId, topicOrSavedId, pinned);
+      return this.updatePinnedForumTopic(peerId, topicOrSavedId!, !!pinned);
     }
 
     if(isSaved) {
       return this.apiManager.invokeApi('messages.toggleSavedDialogPin', {
-        peer: this.appPeersManager.getInputDialogPeerById(topicOrSavedId),
+        peer: this.appPeersManager.getInputDialogPeerById(topicOrSavedId!),
         pinned
       }).then(() => {
         this.apiUpdatesManager.saveUpdate({
           _: 'updateSavedDialogPinned',
-          peer: this.appPeersManager.getDialogPeer(topicOrSavedId),
+          peer: this.appPeersManager.getDialogPeer(topicOrSavedId!),
           pFlags: pinned ? {pinned} : {}
         });
       });
@@ -9088,6 +9390,9 @@ export class AppMessagesManager extends AppManager {
 
   private readForumTopic(peerId: PeerId, topicId: number) {
     const topic = this.dialogsStorage.getForumTopic(peerId, topicId);
+    if(!topic) {
+      return Promise.resolve();
+    }
     return this.readHistory({peerId, maxId: topic.top_message, threadId: topicId, force: true});
   }
 
@@ -9131,6 +9436,9 @@ export class AppMessagesManager extends AppManager {
     // An anchored message shows the bot's content, not its own.
     if(this.isEphemeralMessage(message) || isAnchoredEphemeralMessage(message)) return false;
 
+    // The advertiser paid for the post as it is.
+    if(getPaidSuggestedPostType(message)) return false;
+
     const goodMedias = [
       'messageMediaPhoto',
       'messageMediaDocument',
@@ -9161,16 +9469,22 @@ export class AppMessagesManager extends AppManager {
 
   public async canEditMessage(message: Message.message | Message.messageService, kind: 'text' | 'poll' = 'text') {
     if(message?.pFlags?.is_outgoing) return false;
-
     // a welcome message stays editable while it exists, a rich one too unless only part of it came (its id is no message's, so the rest cannot be fetched)
     if(message?._ === 'message' && message.pFlags.welcome_template) {
       return kind === 'text' &&
         !message.rich_message?.pFlags.part &&
         this.canMessageBeEdited(message, kind) &&
-        this.canManageWelcomeMessages(message.peerId);
+        this.canManageWelcomeMessages(message.peerId!);
     }
 
     if(!message || !this.canMessageBeEdited(message, kind)) {
+      return false;
+    }
+
+    // * its media is being replaced: the upload ends with the caption it began with, over any edit made meanwhile (tdesktop: isEditingMedia).
+    // * A scheduled message can have the id of one in the history
+    const pendingEdit = this.pendingEditingMessages.get(makeFullMid(message));
+    if(pendingEdit && !!pendingEdit.originalMessage.pFlags.is_scheduled === !!(message as Message.message).pFlags.is_scheduled) {
       return false;
     }
 
@@ -9179,17 +9493,17 @@ export class AppMessagesManager extends AppManager {
       return true;
     }
 
-    const {peerId} = message;
+    const peerId = message.peerId!;
 
     const canEditMessageInPeer = this.appPeersManager.isBroadcast(peerId) ?
       this.appChatsManager.hasRights(peerId.toChatId(), 'edit_messages') :
       (
         peerId.isAnyChat() && kind === 'text' ?
-          !this.getMigration(message.peerId)?.next && (this.appChatsManager.hasRights(peerId.toChatId(), 'send_plain') || this.appChatsManager.hasRights(peerId.toChatId(), 'send_media')) :
+          !this.getMigration(peerId)?.next && (this.appChatsManager.hasRights(peerId.toChatId(), 'send_plain') || this.appChatsManager.hasRights(peerId.toChatId(), 'send_media')) :
           true
       ) && message.pFlags.out;
 
-    const cannotManageDirectMessages = this.appPeersManager.isMonoforum(message.peerId) && !this.appPeersManager.canManageDirectMessages(message.peerId);
+    const cannotManageDirectMessages = this.appPeersManager.isMonoforum(peerId) && !this.appPeersManager.canManageDirectMessages(peerId);
 
     if(
       !canEditMessageInPeer || (
@@ -9208,16 +9522,16 @@ export class AppMessagesManager extends AppManager {
     return peerId.isAnyChat() && this.appChatsManager.hasRights(peerId.toChatId(), 'manage_welcome_messages');
   }
 
-  public canDeleteMessage(message: MyMessage) {
+  public canDeleteMessage(message: MyMessage | undefined) {
     if(message?._ === 'message' && message.pFlags.welcome_template) {
-      return this.canManageWelcomeMessages(message.peerId);
+      return this.canManageWelcomeMessages(message.peerId!);
     }
 
-    return this.isEphemeralMessage(message) || message && (
-      message.peerId.isUser() ||
+    return this.isEphemeralMessage(message) || !!message && (
+      message.peerId!.isUser() ||
       message.pFlags.out ||
-      this.appChatsManager.getChat(message.peerId.toChatId())._ === 'chat' ||
-      this.appChatsManager.hasRights(message.peerId.toChatId(), 'delete_messages')
+      this.appChatsManager.getChat(message.peerId!.toChatId())._ === 'chat' ||
+      this.appChatsManager.hasRights(message.peerId!.toChatId(), 'delete_messages')
     ) && (
       !message.pFlags.is_outgoing ||
       !!message.error ||
@@ -9231,17 +9545,19 @@ export class AppMessagesManager extends AppManager {
   }
 
   private isAfterReplyMarkup(message: Message.messageService | Message.message, replyMarkup: ReplyMarkup) {
-    if(message.mid === replyMarkup.mid) {
+    const mid = message.mid!;
+    const replyMarkupMid = replyMarkup.mid!;
+    if(mid === replyMarkupMid) {
       return false;
     }
 
     // Ephemeral mids are allocated above the history IDs, so compare dates whenever either message is ephemeral.
-    if(!isEphemeralMessageId(message.mid) && !isEphemeralMessageId(replyMarkup.mid)) {
-      return message.mid > replyMarkup.mid;
+    if(!isEphemeralMessageId(mid) && !isEphemeralMessageId(replyMarkupMid)) {
+      return mid > replyMarkupMid;
     }
 
     // strictly later: our own ephemeral command comes back after the bot's answer to it, dated the same second; a tie keeps the keyboard for incoming ones too (a history load merges that second again)
-    const keyboardMessage = this.getMessageByPeer(message.peerId, replyMarkup.mid);
+    const keyboardMessage = this.getMessageByPeer(message.peerId!, replyMarkupMid);
     return !keyboardMessage || message.date > keyboardMessage.date;
   }
 
@@ -9250,6 +9566,7 @@ export class AppMessagesManager extends AppManager {
       return false;
     }
 
+    const mid = message.mid!;
     const messageReplyMarkup = (message as Message.message).reply_markup;
     if(!messageReplyMarkup &&
       !message.pFlags?.out &&
@@ -9277,12 +9594,12 @@ export class AppMessagesManager extends AppManager {
       }
 
       if(historyStorage.maxOutId &&
-        message.mid < historyStorage.maxOutId &&
+        mid < historyStorage.maxOutId &&
         (messageReplyMarkup as ReplyMarkup.replyKeyboardMarkup | ReplyMarkup.replyKeyboardForceReply).pFlags.single_use) {
         (messageReplyMarkup as ReplyMarkup.replyKeyboardMarkup | ReplyMarkup.replyKeyboardForceReply).pFlags.hidden = true;
       }
 
-      messageReplyMarkup.mid = message.mid;
+      messageReplyMarkup.mid = mid;
       if(messageReplyMarkup._ !== 'replyKeyboardHide') {
         messageReplyMarkup.fromId = this.appPeersManager.getPeerId(message.from_id || message.peer_id);
       }
@@ -9312,10 +9629,10 @@ export class AppMessagesManager extends AppManager {
         }
       } else if(
         // ephemeral mids are random and above the history's: they would make every later single-use keyboard look answered
-        !isEphemeralMessageId(message.mid) &&
-        (!historyStorage.maxOutId || message.mid > historyStorage.maxOutId)
+        !isEphemeralMessageId(mid) &&
+        (!historyStorage.maxOutId || mid > historyStorage.maxOutId)
       ) {
-        historyStorage.maxOutId = message.mid;
+        historyStorage.maxOutId = mid;
       }
     }
 
@@ -9328,7 +9645,7 @@ export class AppMessagesManager extends AppManager {
     ) {
       historyStorage.replyMarkup = {
         _: 'replyKeyboardHide',
-        mid: message.mid,
+        mid,
         pFlags: {}
       };
       return true;
@@ -9348,7 +9665,7 @@ export class AppMessagesManager extends AppManager {
   }
 
   public getReferenceContextByMessage(message: Message.message | Message.messageService, onlyCached?: boolean) {
-    return this.getReferenceContext(message.peerId, message.mid, onlyCached);
+    return this.getReferenceContext(message.peerId!, message.mid!, onlyCached);
   }
 
   public getSearchStorage(options: RequestHistoryOptions) {
@@ -9364,7 +9681,7 @@ export class AppMessagesManager extends AppManager {
     if(options.isCacheableSearch) {
       searchStorage = this.searchesStorage[key] ??= this.createHistoryStorage(o);
     } else {
-      searchStorage = ((this.searchesStorage[options.peerId] ??= {})[options.threadId || options.monoforumThreadId] ??= {})[filter] ??= this.createHistoryStorage(o);
+      searchStorage = ((this.searchesStorage[options.peerId!] ??= {})[String(options.threadId || options.monoforumThreadId)] ??= {})[filter] ??= this.createHistoryStorage(o);
     }
 
     if(options.isCacheableSearch) {
@@ -9373,7 +9690,7 @@ export class AppMessagesManager extends AppManager {
       // * overriding history.insertSlice does nothing: the mirroring proxy keeps the method it first handed out
       searchStorage.filterMessages = (messages) => {
         return filterMessagesByInputFilter({
-          inputFilter: options.inputFilter._,
+          inputFilter: options.inputFilter!._,
           limit: messages.length,
           messages,
           savedReaction: options.savedReaction
@@ -9381,11 +9698,11 @@ export class AppMessagesManager extends AppManager {
       };
 
       searchStorage.filterMessage = (message) => {
-        return !!searchStorage.filterMessages([message]).length;
+        return !!searchStorage.filterMessages!([message]).length;
       };
 
       searchStorage.onMidInsertion = (mid) => {
-        const context = this.getReferenceContext(options.peerId, mid);
+        const context = this.getReferenceContext(options.peerId!, mid);
         (context.searchStorages ??= new Set()).add(searchStorage);
       };
     }
@@ -9431,7 +9748,7 @@ export class AppMessagesManager extends AppManager {
       peer: this.appPeersManager.getInputPeerById(peerId),
       filters,
       top_msg_id: threadId && historyType !== HistoryType.Saved ? getServerMessageId(threadId) : undefined,
-      saved_peer_id: historyType === HistoryType.Saved ? this.appPeersManager.getInputPeerById(threadId) : undefined
+      saved_peer_id: historyType === HistoryType.Saved && threadId ? this.appPeersManager.getInputPeerById(threadId) : undefined
     }, {cacheSeconds: 60e3});
 
     if(migration) {
@@ -9464,7 +9781,7 @@ export class AppMessagesManager extends AppManager {
   /** `inexact` Saved Messages counters are plainly wrong (5 pinned vs 17 real): re-read from the very search the tab lists, which supersedes the sum above; exact counters pass through, a failed re-read keeps the server's guess. */
   private makeSearchCountersExact(
     peerId: PeerId,
-    threadId: number,
+    threadId: number | undefined,
     counters: MessagesSearchCounter[]
   ): MaybePromise<MessagesSearchCounter[]> {
     if(!counters.some((counter) => counter.pFlags?.inexact)) {
@@ -9546,7 +9863,8 @@ export class AppMessagesManager extends AppManager {
 
   public filterMessagesByInputFilterFromStorage(inputFilter: MyInputMessagesFilter, history: number[], storage: MessagesStorage | MessagesStorageKey, limit: number) {
     const _storage = this.getMessagesStorage(storage);
-    return filterMessagesByInputFilter({inputFilter, messages: history.map((mid) => _storage.get(mid)), limit});
+    const messages = history.map((mid) => _storage.get(mid)).filter((message): message is MyMessage => !!message);
+    return filterMessagesByInputFilter({inputFilter, messages, limit});
   }
 
   public subscribeRepliesThread(peerId: PeerId, mid: number) {
@@ -9559,7 +9877,8 @@ export class AppMessagesManager extends AppManager {
   }
 
   public generateThreadServiceStartMessage(message: Message.message | Message.messageService) {
-    const {peerId, mid} = message;
+    const peerId = message.peerId!;
+    const mid = message.mid!;
     const threadKey = peerId + '_' + mid;
     const serviceStartMid = this.threadsServiceMessagesIdsStorage[threadKey];
     if(serviceStartMid) return serviceStartMid;
@@ -9584,7 +9903,7 @@ export class AppMessagesManager extends AppManager {
     };
 
     this.saveMessages([serviceStartMessage], {isOutgoing: true});
-    return this.threadsServiceMessagesIdsStorage[threadKey] = serviceStartMessage.mid;
+    return this.threadsServiceMessagesIdsStorage[threadKey] = serviceStartMessage.mid!;
   }
 
   public getThreadServiceMessageId(peerId: PeerId, threadId: number) {
@@ -9618,15 +9937,17 @@ export class AppMessagesManager extends AppManager {
         if(firstMessage?._ !== 'message' || result.messages[0] !== firstMessage) return;
         const message = this.getDiscussionRootMessage(firstMessage);
         if(!message) return;
-        const threadKey = message.peerId + '_' + message.mid;
-        const channelId = message.peerId.toChatId();
+        const messagePeerId = message.peerId!;
+        const messageMid = message.mid!;
+        const threadKey = messagePeerId + '_' + messageMid;
+        const channelId = messagePeerId.toChatId();
 
-        this.log('got discussion message', peerId, mid, result, message.peerId, message.mid);
+        this.log('got discussion message', peerId, mid, result, messagePeerId, messageMid);
 
-        const historyStorage = this.getHistoryStorage(message.peerId, message.mid);
-        const newMaxId = result.max_id = this.appMessagesIdsManager.generateMessageId(result.max_id, channelId) || 0;
-        result.read_inbox_max_id = historyStorage.readMaxId = this.appMessagesIdsManager.generateMessageId(result.read_inbox_max_id ?? message.mid, channelId);
-        result.read_outbox_max_id = historyStorage.readOutboxMaxId = this.appMessagesIdsManager.generateMessageId(result.read_outbox_max_id, channelId) || 0;
+        const historyStorage = this.getHistoryStorage(messagePeerId, messageMid);
+        const newMaxId = result.max_id = result.max_id ? this.appMessagesIdsManager.generateMessageId(result.max_id, channelId) : 0;
+        result.read_inbox_max_id = historyStorage.readMaxId = this.appMessagesIdsManager.generateMessageId(result.read_inbox_max_id ?? messageMid, channelId);
+        result.read_outbox_max_id = historyStorage.readOutboxMaxId = result.read_outbox_max_id ? this.appMessagesIdsManager.generateMessageId(result.read_outbox_max_id, channelId) : 0;
 
         const first = historyStorage.history.first;
         if(historyStorage.maxId && historyStorage.maxId < newMaxId && first.isEnd(SliceEnd.Bottom)) {
@@ -9650,7 +9971,7 @@ export class AppMessagesManager extends AppManager {
 
   private handleNewMessage(message: MyMessage) {
     if(message._ === 'message') {
-      this.clearSearchCountersCache(message.peerId);
+      this.clearSearchCountersCache(message.peerId!);
     }
 
     this.rootScope.dispatchEvent('history_multiappend', message);
@@ -9661,7 +9982,7 @@ export class AppMessagesManager extends AppManager {
     const updateMap: BroadcastEvents['dialogs_multiupdate']= new Map();
 
     const processDialog = (dialog: AnyDialog) => {
-      const {peerId} = dialog;
+      const peerId = dialog.peerId!;
       this.dialogsStorage.pushDialog({dialog});
       if(!this.appPeersManager.isChannel(peerId)) {
         newMaxSeenId = Math.max(newMaxSeenId, dialog.top_message || 0);
@@ -9727,7 +10048,7 @@ export class AppMessagesManager extends AppManager {
         obj.dialog = dialog as Dialog;
       } else {
         const threadOrSavedId = isObject ? getDialogKey(dialog) : dialog;
-        const map: Map<number, ForumTopic | SavedDialog> = this.getHistoryType(
+        const map: Map<number, ForumTopic | SavedDialog | undefined> = this.getHistoryType(
           peerId,
           {threadId: threadOrSavedId}
         ) === HistoryType.Saved ?
@@ -9749,7 +10070,7 @@ export class AppMessagesManager extends AppManager {
   }
 
   // * `peerId` is the chat the messages are of, none for those of a group a supergroup was made of (processLocalDeleteMessages)
-  private async deleteMessagesInner(peerId: PeerId, mids: number[], revoke?: boolean, isRecursion?: boolean) {
+  private async deleteMessagesInner(peerId: PeerId | undefined, mids: number[], revoke?: boolean, isRecursion?: boolean) {
     const channelId = peerId && this.appPeersManager.isChannel(peerId) ? peerId.toChatId() : undefined;
     let promise: Promise<any>;
 
@@ -9758,7 +10079,7 @@ export class AppMessagesManager extends AppManager {
       if(!channel.pFlags.creator && !channel.admin_rights?.pFlags?.delete_messages) {
         mids = mids.filter((mid) => {
           const message = this.getMessageByPeer(channelId.toPeerId(true), mid);
-          return !!message.pFlags.out;
+          return !!message?.pFlags.out;
         });
 
         if(!mids.length) {
@@ -9772,8 +10093,8 @@ export class AppMessagesManager extends AppManager {
 
     const serverMessageIds = mids.map((mid) => {
       const messageId = getServerMessageId(mid);
-      return this.appMessagesIdsManager.generateMessageId(messageId, channelId) === mid && messageId;
-    }).filter(Boolean);
+      return this.appMessagesIdsManager.generateMessageId(messageId, channelId) === mid ? messageId : undefined;
+    }).filter((id): id is number => !!id);
 
     if(DO_NOT_DELETE_MESSAGES) {
       this.processLocalDeleteMessages(peerId, mids, {pts: 0, pts_count: 0});
@@ -9806,6 +10127,12 @@ export class AppMessagesManager extends AppManager {
     return Promise.all(promises).then(noop);
   }
 
+  /** A failed send the server knows nothing of is called off, else it is still waited for */
+  private cancelFailedSend(message: MyMessage | undefined) {
+    const {pFlags, error, random_id} = (message ?? {}) as Partial<Message.message>;
+    return !!pFlags?.is_outgoing && !!error && this.cancelPendingMessage(random_id);
+  }
+
   public deleteMessages(peerId: PeerId, mids: number[], revoke?: boolean) {
     const ephemeralMids: number[] = [];
     mids = mids.filter((mid) => {
@@ -9819,16 +10146,7 @@ export class AppMessagesManager extends AppManager {
         return false;
       }
 
-      // * a failed send the server knows nothing of is called off, else it is still waited for and slow mode holds back every next one
-      if(
-        (message as Message.message)?.pFlags?.is_outgoing &&
-        (message as Message.message).error &&
-        this.cancelPendingMessage((message as Message.message).random_id)
-      ) {
-        return false;
-      }
-
-      return true;
+      return !this.cancelFailedSend(message);
     });
 
     const isChannel = this.appPeersManager.isChannel(peerId);
@@ -9906,19 +10224,19 @@ export class AppMessagesManager extends AppManager {
     const historyStorage = this.getHistoryStorage(peerId, threadId || monoforumThreadId);
 
     // only the server call may be redundant when `triedToReadMaxId >= maxId`: the local apply must always run, or the unread counter freezes mid-scroll
-    const skipServerCall = historyStorage.triedToReadMaxId >= maxId || !!historyStorage.readPromise;
+    const skipServerCall = (historyStorage.triedToReadMaxId !== undefined && historyStorage.triedToReadMaxId >= maxId) || !!historyStorage.readPromise;
 
-    let apiPromise: Promise<any>;
+    let apiPromise: Promise<any> | undefined;
     if(monoforumThreadId) {
       if(!skipServerCall) {
         apiPromise = this.apiManager.invokeApi('messages.readSavedHistory', {
           parent_peer: this.appPeersManager.getInputPeerById(peerId),
           peer: this.appPeersManager.getInputPeerById(monoforumThreadId),
           max_id: getServerMessageId(maxId)
-        });
+        }).then(() => this.refreshMonoforumUnreadCount(peerId));
       }
 
-      this.apiUpdatesManager.processLocalUpdate({
+      this.onUpdateReadHistory({
         _: 'updateReadMonoForumInbox',
         read_max_id: maxId,
         channel_id: peerId.toChatId(),
@@ -9947,8 +10265,8 @@ export class AppMessagesManager extends AppManager {
           top_msg_id: threadId,
           max_id: maxId,
           still_unread_count: 0,
-          pts: undefined,
-          pts_count: undefined
+          pts: 0,
+          pts_count: 0
         });
       }
     } else if(this.appPeersManager.isChannel(peerId)) {
@@ -9963,8 +10281,8 @@ export class AppMessagesManager extends AppManager {
         _: 'updateReadChannelInbox',
         max_id: maxId,
         channel_id: peerId.toChatId(),
-        still_unread_count: undefined,
-        pts: undefined
+        still_unread_count: undefined as unknown as number,
+        pts: 0
       });
     } else {
       if(!skipServerCall) {
@@ -9984,9 +10302,9 @@ export class AppMessagesManager extends AppManager {
         _: 'updateReadHistoryInbox',
         max_id: maxId,
         peer: this.appPeersManager.getOutputPeer(peerId),
-        still_unread_count: undefined,
-        pts: undefined,
-        pts_count: undefined
+        still_unread_count: undefined as unknown as number,
+        pts: 0,
+        pts_count: 0
       });
     }
 
@@ -9994,7 +10312,7 @@ export class AppMessagesManager extends AppManager {
 
     // a read only applied here while another is in flight is not counted: the `finally` below sends it
     const triedBefore = historyStorage.triedToReadMaxId;
-    if(apiPromise && !(historyStorage.triedToReadMaxId >= maxId)) {
+    if(apiPromise && !(historyStorage.triedToReadMaxId !== undefined && historyStorage.triedToReadMaxId >= maxId)) {
       historyStorage.triedToReadMaxId = maxId;
     }
 
@@ -10017,7 +10335,7 @@ export class AppMessagesManager extends AppManager {
       const {readMaxId} = historyStorage;
       this.log('readHistory: promise finally', maxId, readMaxId);
 
-      if(readMaxId > maxId) {
+      if(readMaxId !== undefined && readMaxId > maxId) {
         this.readHistory({peerId, maxId: readMaxId, threadId, monoforumThreadId, force: true});
       }
     });
@@ -10025,16 +10343,15 @@ export class AppMessagesManager extends AppManager {
     return historyStorage.readPromise = apiPromise;
   }
 
-  public readAllHistory(peerId: PeerId, threadId?: number, force = false) {
-    const historyStorage = this.getHistoryStorage(peerId, threadId);
+  public readAllHistory({peerId, threadId, monoforumThreadId, force}: Omit<ReadHistoryArgs, 'maxId'>) {
+    const historyStorage = this.getHistoryStorage(peerId, threadId || monoforumThreadId);
     if(historyStorage.maxId) {
-      this.readHistory({peerId, maxId: historyStorage.maxId, threadId, force});
+      this.readHistory({peerId, maxId: historyStorage.maxId, threadId, monoforumThreadId, force});
     }
   }
 
-  private getUnreadMentionsKey({peerId, threadId, isReaction, isPollVote}: GetUnreadMentionsOptions) {
-    return peerId +
-      (threadId ? `_${threadId}` : '') +
+  private getUnreadMentionsKey({peerId, threadId, monoforumThreadId, isReaction, isPollVote}: GetUnreadMentionsOptions) {
+    return getPeerThreadKey(peerId, threadId || monoforumThreadId) +
       (isReaction ? '_reaction' : '') +
       (isPollVote ? '_pollvote' : '');
   }
@@ -10059,7 +10376,7 @@ export class AppMessagesManager extends AppManager {
     if(!slicedArray) return;
 
     if(add) {
-      if(slicedArray.first.isEnd(SliceEnd.Top)) {
+      if(mid !== undefined && slicedArray.first.isEnd(SliceEnd.Top)) {
         slicedArray.insertSlice([mid]);
       }
     } else if(mid) {
@@ -10071,7 +10388,7 @@ export class AppMessagesManager extends AppManager {
     }
   }
 
-  public modifyCachedMentionsAndSave(options: GetUnreadMentionsOptions & {mid: number, addMention?: boolean | number, addReaction?: boolean | number, addPollVote?: boolean | number}) {
+  public modifyCachedMentionsAndSave(options: GetUnreadMentionsOptions & {mid?: number, addMention?: boolean | number, addReaction?: boolean | number, addPollVote?: boolean | number}) {
     const dialog = this.dialogsStorage.getAnyDialog(options.peerId, options.threadId) as Dialog | ForumTopic;
     if(!dialog) {
       return;
@@ -10079,7 +10396,7 @@ export class AppMessagesManager extends AppManager {
 
     const releaseUnreadCount = this.dialogsStorage.prepareDialogUnreadCountModifying(dialog);
 
-    const a: [boolean | number, 'unread_reactions_count' | 'unread_mentions_count' | 'unread_poll_votes_count'][] = [
+    const a: [boolean | number | undefined, 'unread_reactions_count' | 'unread_mentions_count' | 'unread_poll_votes_count'][] = [
       [options.addMention, 'unread_mentions_count'],
       [options.addReaction, 'unread_reactions_count'],
       [options.addPollVote, 'unread_poll_votes_count']
@@ -10108,7 +10425,12 @@ export class AppMessagesManager extends AppManager {
     this.dialogsStorage.setDialogToState(dialog);
   }
 
-  private fixUnreadMentionsCountIfNeeded({peerId, threadId, slicedArray, isReaction, isPollVote}: GetUnreadMentionsOptions & {slicedArray: SlicedArray<number>}) {
+  private fixUnreadMentionsCountIfNeeded({peerId, threadId, monoforumThreadId, slicedArray, isReaction, isPollVote}: GetUnreadMentionsOptions & {slicedArray: SlicedArray<number>}) {
+    if(monoforumThreadId) {
+      if(!slicedArray.length) this.monoforumDialogsStorage.updateDialogIfExists(peerId, monoforumThreadId);
+      return;
+    }
+
     const dialog = this.getThreadCountsDialog(peerId, threadId);
     if(!slicedArray.length && this.getDialogUnreadMentions(dialog, isReaction, isPollVote)) {
       this.reloadConversationOrTopic(peerId, threadId);
@@ -10201,6 +10523,7 @@ export class AppMessagesManager extends AppManager {
     maxId = 0,
     minId = 0,
     threadId,
+    monoforumThreadId,
     isReaction,
     isPollVote
   }: GetUnreadMentionsOptions & {
@@ -10223,7 +10546,9 @@ export class AppMessagesManager extends AppManager {
         limit,
         max_id: getServerMessageId(maxId),
         min_id: getServerMessageId(minId),
-        top_msg_id: threadId ? getServerMessageId(threadId) : undefined
+        top_msg_id: threadId ? getServerMessageId(threadId) : undefined,
+        // of the three methods only the reactions' one takes a thread of a channel's direct messages
+        saved_peer_id: isReaction && monoforumThreadId ? this.appPeersManager.getInputPeerById(monoforumThreadId) : undefined
       },
       options: {overwrite},
       processResult: (messagesMessages) => {
@@ -10240,6 +10565,7 @@ export class AppMessagesManager extends AppManager {
             maxId,
             minId,
             threadId,
+            monoforumThreadId,
             isReaction,
             isPollVote
           }, true, cutoffAttempt + 1);
@@ -10269,12 +10595,17 @@ export class AppMessagesManager extends AppManager {
     const isBotforum = this.appPeersManager.isBotforum(peerId);
     let mentionsRead = 0;
     let reactionsRead = 0;
-    let threadId: number;
+    let threadId: number | undefined;
+    let monoforumThreadId: PeerId | undefined;
     for(const mid of msgIds) {
       const message = this.getMessageByPeer(peerId, mid) as MyMessage;
       if(!message) continue;
       if(isMentionUnread(message)) ++mentionsRead;
-      if(getUnreadReactions(message)) ++reactionsRead;
+      if(getUnreadReactions(message)) {
+        const savedThreadId = this.getMonoforumThreadId(peerId, message.saved_peer_id);
+        monoforumThreadId ??= savedThreadId;
+        if(savedThreadId === monoforumThreadId) ++reactionsRead;
+      }
       if((isForum || isBotforum) && !threadId) {
         threadId = getMessageThreadId(message as Message.message, {isForum, isBotforum});
       }
@@ -10282,9 +10613,14 @@ export class AppMessagesManager extends AppManager {
 
     // capture the badge state BEFORE processLocalUpdate zeroes the counters (in a forum, from the TOPIC dialog); the chat's all are read only once these messages are all the badge has left (as Android)
     const dialog = this.dialogsStorage.getAnyDialog(peerId, threadId) as Dialog | ForumTopic | undefined;
-    const readsAll = (read: number, unread: number) => !!read && !!unread && read >= unread;
+    const readsAll = (read: number, unread?: number) => !!read && !!unread && read >= unread;
     const readsAllMentions = readsAll(mentionsRead, dialog?.unread_mentions_count);
-    const readsAllReactions = readsAll(reactionsRead, dialog?.unread_reactions_count);
+    // an admin's thread of a channel's direct messages goes by its own count: the channel's would take the other threads along
+    if(monoforumThreadId && !this.appChatsManager.canManageDirectMessages(peerId.toChatId())) monoforumThreadId = undefined;
+    const reactionsDialog = monoforumThreadId ?
+      this.monoforumDialogsStorage.getDialogByParentIfExists(peerId, monoforumThreadId) :
+      dialog;
+    const readsAllReactions = readsAll(reactionsRead, reactionsDialog?.unread_reactions_count);
 
     msgIds = msgIds.map((mid) => getServerMessageId(mid));
     let promise: Promise<any>, update: Update.updateChannelReadMessagesContents | Update.updateReadMessagesContents;
@@ -10305,8 +10641,8 @@ export class AppMessagesManager extends AppManager {
       update = {
         _: 'updateReadMessagesContents',
         messages: msgIds,
-        pts: undefined,
-        pts_count: undefined
+        pts: 0,
+        pts_count: 0
       };
 
       promise = this.apiManager.invokeApi('messages.readMessageContents', {
@@ -10326,7 +10662,7 @@ export class AppMessagesManager extends AppManager {
         followUps.push(promise.then(() => this.readLastMentions(peerId, threadId, msgIds)).catch(noop));
       }
       if(readsAllReactions) {
-        followUps.push(this.readMentions(peerId, threadId, true).catch(noop));
+        followUps.push(this.readMentions(peerId, threadId, true, undefined, monoforumThreadId).catch(noop));
       }
       promise = Promise.all(followUps).then(() => {});
     }
@@ -10335,7 +10671,7 @@ export class AppMessagesManager extends AppManager {
   }
 
   // The local mention count can drift. Check the server before clearing all mentions so unseen ones stay unread.
-  private async readLastMentions(peerId: PeerId, threadId: number, readIds: number[]) {
+  private async readLastMentions(peerId: PeerId, threadId: number | undefined, readIds: number[]) {
     const {messages} = await this.getUnreadMentions({
       peerId,
       threadId,
@@ -10352,9 +10688,9 @@ export class AppMessagesManager extends AppManager {
     return this.readMentions(peerId, threadId);
   }
 
-  public async readMentions(peerId: PeerId, threadId?: number, isReaction?: boolean, isPollVote?: boolean): Promise<boolean> {
+  public async readMentions(peerId: PeerId, threadId?: number, isReaction?: boolean, isPollVote?: boolean, monoforumThreadId?: PeerId): Promise<boolean> {
     if(DO_NOT_READ_HISTORY) {
-      return;
+      return false;
     }
 
     const method = isPollVote ?
@@ -10362,13 +10698,23 @@ export class AppMessagesManager extends AppManager {
       isReaction ? 'messages.readReactions' : 'messages.readMentions';
     return this.apiManager.invokeApi(method, {
       peer: this.appPeersManager.getInputPeerById(peerId),
-      top_msg_id: threadId ? getServerMessageId(threadId) : undefined
+      top_msg_id: threadId ? getServerMessageId(threadId) : undefined,
+      saved_peer_id: isReaction && monoforumThreadId ? this.appPeersManager.getInputPeerById(monoforumThreadId) : undefined
     }).then((affectedHistory) => {
       this.apiUpdatesManager.processLocalUpdate({
         _: 'updatePts',
         pts: affectedHistory.pts,
         pts_count: affectedHistory.pts_count
       });
+
+      if(!affectedHistory.offset && isReaction && monoforumThreadId) {
+        this.modifyCachedMentions({peerId, monoforumThreadId, isReaction, add: false});
+        // the channel's own list holds this thread's messages among the others': it is asked for anew
+        delete this.unreadMentions[this.getUnreadMentionsKey({peerId, isReaction})];
+        this.monoforumDialogsStorage.updateDialogIfExists(peerId, monoforumThreadId);
+        this.reloadConversation(peerId);
+        return true;
+      }
 
       if(!affectedHistory.offset) {
         const dialog = this.dialogsStorage.getAnyDialog(peerId, threadId) as Dialog | ForumTopic;
@@ -10381,10 +10727,15 @@ export class AppMessagesManager extends AppManager {
         else if(isReaction) modifyOptions.addReaction = -dialog.unread_reactions_count;
         else modifyOptions.addMention = -dialog.unread_mentions_count;
         this.modifyCachedMentionsAndSave(modifyOptions);
+        if(isReaction && !threadId) {
+          this.monoforumDialogsStorage.clearUnreadReactions(peerId).forEach((monoforumThreadId) => {
+            this.modifyCachedMentions({peerId, monoforumThreadId, isReaction, add: false});
+          });
+        }
         return true;
       }
 
-      return this.readMentions(peerId, threadId, isReaction, isPollVote);
+      return this.readMentions(peerId, threadId, isReaction, isPollVote, monoforumThreadId);
     });
   }
 
@@ -10422,7 +10773,7 @@ export class AppMessagesManager extends AppManager {
 
     const slices = slice ? [slice] : historyStorage.history.slices;
     for(const slice of slices) {
-      let newerMessage: Message, olderMessage: Message;
+      let newerMessage: Message | undefined, olderMessage: Message | undefined;
 
       for(const mid of slice) {
         const message = this.getMessageByPeer(peerId, mid);
@@ -10462,7 +10813,7 @@ export class AppMessagesManager extends AppManager {
     const {date, slice, newerMessage, olderMessage} = details;
 
     // * at its place in the history, however far below an outgoing temporary id that is
-    let mid = this.generateTempMessageId(peerId, olderMessage?.mid || newerMessage.mid - 1, true);
+    let mid = this.generateTempMessageId(peerId, olderMessage?.mid || (newerMessage?.mid ? newerMessage.mid - 1 : undefined), true);
     while(this.getMessageByPeer(peerId, mid)) {
       mid = this.generateTempMessageId(peerId, mid, true);
     }
@@ -10488,12 +10839,15 @@ export class AppMessagesManager extends AppManager {
     // Only `splice` is mirrored to the tab for an individual history slice.
     slice.splice(index === -1 ? slice.length : index, 0, mid);
 
-    historyStorage._maxId = Math.max(historyStorage.maxId, message.mid);
-    historyStorage.channelJoinedMid = message.mid;
+    const messageMid = message.mid!;
+    if(historyStorage.maxId !== undefined) {
+      historyStorage._maxId = Math.max(historyStorage.maxId, messageMid);
+    }
+    historyStorage.channelJoinedMid = messageMid;
     delete historyStorage.awaitsChannelJoined;
 
     const dialog = this.getDialogOnly(peerId);
-    if(dialog && dialog.top_message < message.mid) {
+    if(dialog && dialog.top_message < messageMid) {
       this.setDialogTopMessage(message, dialog);
     }
 
@@ -10569,7 +10923,7 @@ export class AppMessagesManager extends AppManager {
     });
 
     // * can't listen as a proxy: it would not call from inside SlicedArray, so only outside calls are heard; make sure the slice is in the history
-    const slicedArrayToObserve = observed[observeKey];
+    const slicedArrayToObserve = observed[observeKey]!;
     const originalConstructSlice: any = slicedArrayToObserve.constructSlice.bind(slicedArrayToObserve);
     slicedArrayToObserve.constructSlice = (...args: any[]) => {
       const result = originalConstructSlice(...args as any);
@@ -10624,9 +10978,9 @@ export class AppMessagesManager extends AppManager {
 
     const ret: any = {
       ...historyStorageCopy,
-      history: undefined as HistoryStorage,
+      history: undefined,
       historySerialized: history.toJSON(),
-      searchHistory: undefined as HistoryStorage,
+      searchHistory: undefined,
       searchHistorySerialized: searchHistory?.toJSON(),
       maxId
     };
@@ -10640,18 +10994,30 @@ export class AppMessagesManager extends AppManager {
     return ret;
   }
 
-  private getNotifyPeerSettings(peerId: PeerId, threadId?: number) {
+  private async getNotifyPeerSettings(
+    peerId: PeerId,
+    threadId?: number,
+    ignoreMuteErrors?: boolean
+  ) {
     const inputNotifyPeer = this.appPeersManager.getInputNotifyPeerById({peerId, ignorePeerId: true, threadId});
-    return Promise.all([
-      this.appNotificationsManager.getNotifyPeerTypeSettings(),
-      this.appNotificationsManager.getNotifySettings(inputNotifyPeer)
-    ]).then(([_, peerTypeNotifySettings]) => {
-      return {
-        muted: this.appNotificationsManager.isPeerLocalMuted({peerId, respectType: true, threadId}),
-        soundOff: this.appNotificationsManager.isPeerLocalSoundOff({peerId, threadId}),
-        peerTypeNotifySettings
-      };
-    });
+    const ensurePromise = this.appNotificationsManager.ensurePeerNotifySettings({peerId, threadId});
+    await (ignoreMuteErrors ? ensurePromise.catch(noop) : ensurePromise);
+    const peerTypeNotifySettings = await this.appNotificationsManager.getNotifySettings(inputNotifyPeer);
+    return {
+      muted: this.appNotificationsManager.isPeerLocalMuted({peerId, respectType: true, threadId}),
+      soundOff: this.appNotificationsManager.isPeerLocalSoundOff({peerId, threadId}),
+      peerTypeNotifySettings
+    };
+  }
+
+  private getMessageForumThreadId(peerId: PeerId, message: MyMessage, threadId?: number) {
+    const isForum = this.appPeersManager.isForum(peerId);
+    const isBotforum = this.appPeersManager.isBotforum(peerId);
+    if(!isForum && !isBotforum) {
+      return undefined;
+    }
+
+    return threadId || getMessageThreadId(message as Message.message, {isForum, isBotforum});
   }
 
   private handleNotifications = () => {
@@ -10674,21 +11040,37 @@ export class AppMessagesManager extends AppManager {
         continue;
       }
 
-      this.getNotifyPeerSettings(notifyPeerId, threadId ? +threadId : undefined)
-      .then((notifySettings) => {
-        const topMessage = notifyPeerToHandle.topMessage;
-        if((notifySettings.muted && !topMessage.pFlags.mentioned) || !topMessage.pFlags.unread) {
-          return;
-        }
+      const {topMessage, scheduledMessage} = notifyPeerToHandle;
+      if(!topMessage && !scheduledMessage) {
+        continue;
+      }
 
-        if(topMessage.pFlags.unread) {
-          this.notifyAboutMessage(topMessage, {
-            fwdCount: notifyPeerToHandle.fwdCount,
-            notifySettings,
+      // * the settings are asked for once: two requests could answer in either order
+      this.getNotifyPeerSettings(notifyPeerId, threadId ? +threadId : undefined, !!scheduledMessage || !!topMessage?.pFlags.mentioned)
+      .then((notifySettings) => {
+        // * both replace the chat's notification: the incoming one goes last, to be the one that stays
+        [scheduledMessage, topMessage].forEach((message) => {
+          if(!message) {
+            return;
+          }
+
+          const isScheduled = message === scheduledMessage;
+          const isForced = isScheduled || !!message.pFlags.mentioned;
+          // * the unread flag of our own message tells whether the other side has read it
+          const isRead = isScheduled ?
+            message.mid! <= (this.getInboxReadMaxId(notifyPeerId, this.getMessageForumThreadId(notifyPeerId, message)) ?? 0) :
+            !message.pFlags.unread;
+          if((notifySettings.muted && !isForced) || isRead) {
+            return;
+          }
+
+          this.notifyAboutMessage(message, {
+            fwdCount: isScheduled ? 0 : notifyPeerToHandle.fwdCount,
+            notifySettings: isScheduled && notifySettings.muted ? {...notifySettings, soundOff: true} : notifySettings,
             isInitialSync: notifyPeerToHandle.isInitialSync
           });
-        }
-      });
+        });
+      }, noop);
     }
   };
 
@@ -10726,7 +11108,7 @@ export class AppMessagesManager extends AppManager {
   }
 
   private updateSlowModeOnNewMessage(message: MyMessage) {
-    const {peerId} = message;
+    const peerId = message.peerId!;
     if(message.pFlags.out && !peerId.isUser()) {
       const chatId = peerId.toChatId();
       this.appProfileManager.modifyCachedFullChat<ChatFull.channelFull>(chatId, (chatFull) => {
@@ -10745,7 +11127,7 @@ export class AppMessagesManager extends AppManager {
       return;
     }
 
-    this.appProfileManager.modifyCachedFullUser(message.peerId.toUserId(), (userFull) => {
+    this.appProfileManager.modifyCachedFullUser(message.peerId!.toUserId(), (userFull) => {
       const {pFlags} = userFull;
       if(action.new_value) {
         if(message.pFlags.out) {
@@ -10762,13 +11144,14 @@ export class AppMessagesManager extends AppManager {
 
   private updateChatBackgroundOnNewMessage(message: MyMessage) {
     const action = (message as Message.messageService).action;
-    if(!message.peerId.isUser()) {
+    const peerId = message.peerId!;
+    if(!peerId.isUser()) {
       return;
     }
 
     if(action?._ === 'messageActionSetChatTheme') {
       const theme = action.theme;
-      this.appProfileManager.modifyCachedFullUser(message.peerId.toUserId(), (userFull) => {
+      this.appProfileManager.modifyCachedFullUser(peerId.toUserId(), (userFull) => {
         if(theme._ === 'chatThemeUniqueGift' || theme.emoticon) {
           userFull.theme = theme;
         } else {
@@ -10781,14 +11164,34 @@ export class AppMessagesManager extends AppManager {
         return;
       }
 
-      this.appProfileManager.setCachedChatWallPaper(message.peerId, action.wallpaper, !isOwn);
+      this.appProfileManager.setCachedChatWallPaper(peerId, action.wallpaper, !isOwn);
     }
   }
 
-  public hasOutgoingMessage(peerId: PeerId) {
+  /** Whether a send clears the draft, asked as it goes: a draft typed since, while a file uploaded or an Undo ran, is not the one it clears */
+  private makeDraftClearing(options: Pick<MessageSendingParams, 'peerId' | 'threadId' | 'replyToMonoforumPeerId'> & {clearDraft?: boolean}) {
+    const askedAt = options.clearDraft ? this.timeManager.getServerTime() : 0;
+    // * the thread too is read as it goes: that of a topic made for the message is known only by then
+    return () => options.clearDraft && (this.appDraftsManager.getDraft(options.peerId!, options.threadId || options.replyToMonoforumPeerId)?.date ?? 0) < askedAt;
+  }
+
+  /** Settles once the server has answered for every message and star on its way */
+  public async whenSent() {
+    while(
+      this.hasOutgoingMessage() ||
+      // * nothing is shown of some till the server answers: a game, an inline result
+      Object.values(this.pendingAfterMsgs).some(({messageId}) => messageId) ||
+      this.appReactionsManager.paidReactionsUnanswered
+    ) {
+      await pause(50);
+    }
+  }
+
+  public hasOutgoingMessage(peerId?: PeerId) {
     for(const randomId in this.pendingByRandomId) {
       const pending = this.pendingByRandomId[randomId];
-      if(pending.peerId === peerId) {
+      // * a failed one stays until it is deleted, and is on its way no more
+      if((peerId === undefined || pending.peerId === peerId) && !(this.getMessageFromStorage(pending.storage, pending.tempId) as Message.message)?.error) {
         return true;
       }
     }
@@ -10822,12 +11225,12 @@ export class AppMessagesManager extends AppManager {
     peerId: PeerId,
     title: string,
     iconColor: number,
-    iconEmojiId: DocId
+    iconEmojiId?: DocId
   }) {
     const {peerId, title, iconColor, iconEmojiId} = options;
 
     const channelId = peerId.isUser() ? undefined : peerId.toChatId();
-    const channelFull = channelId ? undefined : await this.appProfileManager.getChannelFull(channelId);
+    const channelFull = channelId ? await this.appProfileManager.getChannelFull(channelId) : undefined;
     const sendAsInputPeer = channelFull?.default_send_as && this.appPeersManager.getInputPeerById(this.appPeersManager.getPeerId(channelFull.default_send_as));
 
     return this.apiManager.invokeApi('messages.createForumTopic', {
@@ -10946,9 +11349,9 @@ export class AppMessagesManager extends AppManager {
 
     beforeMessageSendCallbacks.forEach((callback) => callback());
     queuedMessages.forEach((message) => {
-      const pending = this.pendingByRandomId[message.random_id];
+      const pending = message.random_id ? this.pendingByRandomId[message.random_id] : undefined;
       if(pending) pending.threadId = pendingTopic.newId;
-      message.send();
+      message.send?.();
     });
   }
 
@@ -11075,8 +11478,8 @@ export class AppMessagesManager extends AppManager {
       if(action._ === 'messageActionPaymentSent' && message.reply_to) {
         const replyTo = message.reply_to as MessageReplyHeader.messageReplyHeader;
         this.rootScope.dispatchEvent('payment_sent', {
-          peerId: this.getReplyToPeerId(replyTo, message.peerId),
-          mid: message.reply_to_mid,
+          peerId: this.getReplyToPeerId(replyTo, message.peerId!),
+          mid: message.reply_to_mid!,
           receiptMessage: message
         });
       }
@@ -11090,11 +11493,11 @@ export class AppMessagesManager extends AppManager {
         this.dispatchTonConnectRequest(message);
       }
 
-      if(action._ === 'messageActionTopicEdit' && !isLocalThreadUpdate && !this.applyForumTopicEdit(peerId, threadId, action)) {
+      if(action._ === 'messageActionTopicEdit' && !isLocalThreadUpdate && threadId && !this.applyForumTopicEdit(peerId, threadId, action)) {
         this.dialogsStorage.getForumTopicById(peerId, threadId);
       }
 
-      if(action._ === 'messageActionPaidMessagesPrice' && this.appPeersManager.isBroadcast(message?.peerId)) {
+      if(action._ === 'messageActionPaidMessagesPrice' && message.peerId && this.appPeersManager.isBroadcast(message.peerId)) {
         const chat = this.appChatsManager.getChat(message.peerId.toChatId());
         const linkedChatId = chat?._ === 'channel' && !chat?.pFlags?.monoforum && chat?.linked_monoforum_id;
 
@@ -11115,7 +11518,8 @@ export class AppMessagesManager extends AppManager {
       this.updateChatBackgroundOnNewMessage(message);
     }
 
-    const isExisting = !!historyStorage.history.findSlice(message.mid);
+    const mid = message.mid!;
+    const isExisting = !!historyStorage.history.findSlice(mid);
     this.updateMessageContextForInserting(message);
     if(isExisting) {
       if(!ignoreExisting) {
@@ -11128,19 +11532,19 @@ export class AppMessagesManager extends AppManager {
       if(firstSlice.isEnd(SliceEnd.Bottom)) {
         let i = 0;
         for(const length = firstSlice.length; i < length; ++i) {
-          if(message.mid > firstSlice[i]) {
+          if(mid > firstSlice[i]) {
             break;
           }
         }
 
         if(i > 0) {
-          firstSlice.splice(i, 0, message.mid);
+          firstSlice.splice(i, 0, mid);
           inserted = true;
         }
       }
 
       if(!inserted) {
-        historyStorage.history.unshift(message.mid);
+        historyStorage.history.unshift(mid);
       }
 
       if(historyStorage.count !== null) {
@@ -11148,8 +11552,8 @@ export class AppMessagesManager extends AppManager {
       }
     }
 
-    if(!historyStorage.maxId || message.mid > historyStorage.maxId) {
-      historyStorage._maxId = message.mid;
+    if(!historyStorage.maxId || mid > historyStorage.maxId) {
+      historyStorage._maxId = mid;
     }
 
     if(this.mergeReplyKeyboard(historyStorage, message)) {
@@ -11157,7 +11561,7 @@ export class AppMessagesManager extends AppManager {
     }
 
     const fromId = message.fromId;
-    if(fromId.isUser() && !message.pFlags.out && message.from_id) {
+    if(fromId && fromId.isUser() && !message.pFlags.out && message.from_id) {
       if(!(message as Message.message).pFlags.offline) {
         this.appUsersManager.forceUserOnline(fromId, message.date);
       }
@@ -11202,9 +11606,13 @@ export class AppMessagesManager extends AppManager {
       this.handleNewMessage(message);
     }
 
+    if(!dialog) {
+      return;
+    }
+
     const isTopic = isForumTopic(dialog);
     const isSaved = isSavedDialog(dialog);
-    if((isLocalThreadUpdate && !isTopic && !isSaved) || !dialog) {
+    if(isLocalThreadUpdate && !isTopic && !isSaved) {
       return;
     }
 
@@ -11212,25 +11620,26 @@ export class AppMessagesManager extends AppManager {
 
     {
       const readInboxMaxId = (dialog as MTDialog.dialog).read_inbox_max_id;
-      const isPastReadCursor = readInboxMaxId !== undefined && message.mid <= readInboxMaxId;
-      if(inboxUnread && message.mid > dialog.top_message && !isSaved && !isPastReadCursor) {
+      const isPastReadCursor = readInboxMaxId !== undefined && mid <= readInboxMaxId;
+      if(inboxUnread && mid > dialog.top_message && !isSaved && !isPastReadCursor) {
         const releaseUnreadCount = this.dialogsStorage.prepareDialogUnreadCountModifying(dialog);
 
         ++dialog.unread_count;
         if(isMentionUnread(message)) {
           ++dialog.unread_mentions_count;
-          this.modifyCachedMentions({peerId, mid: message.mid, add: true, threadId: isTopic ? threadId : undefined});
+          this.modifyCachedMentions({peerId, mid, add: true, threadId: isTopic ? threadId : undefined});
         }
 
         releaseUnreadCount();
       }
 
-      if(message.mid >= dialog.top_message) {
+      if(mid >= dialog.top_message) {
         this.setDialogTopMessage(message, dialog);
       }
     }
 
-    if(((!isLocalThreadUpdate && !isForum) || isTopic) && inboxUnread) {
+    const isScheduled = isOwnScheduledMessage(message, this.appPeersManager.peerId);
+    if(((!isLocalThreadUpdate && !isForum) || isTopic) && (inboxUnread || isScheduled)) {
       const notifyPeer = threadKey || peerId;
       const notifyPeerToHandle = this.notificationsToHandle[notifyPeer] ??= {
         fwdCount: 0,
@@ -11238,16 +11647,20 @@ export class AppMessagesManager extends AppManager {
         isInitialSync: this.apiUpdatesManager.isInitialSync()
       };
 
-      if(notifyPeerToHandle.fromId !== fromId) {
-        notifyPeerToHandle.fromId = fromId;
-        notifyPeerToHandle.fwdCount = 0;
-      }
+      if(isScheduled) {
+        notifyPeerToHandle.scheduledMessage = message;
+      } else {
+        if(fromId !== undefined && notifyPeerToHandle.fromId !== fromId) {
+          notifyPeerToHandle.fromId = fromId;
+          notifyPeerToHandle.fwdCount = 0;
+        }
 
-      if((message as Message.message).fwd_from) {
-        ++notifyPeerToHandle.fwdCount;
-      }
+        if((message as Message.message).fwd_from) {
+          ++notifyPeerToHandle.fwdCount;
+        }
 
-      notifyPeerToHandle.topMessage = message;
+        notifyPeerToHandle.topMessage = message;
+      }
 
       this.notificationsHandlePromise ??= ctx.setTimeout(this.handleNotifications, 0);
     }
@@ -11261,18 +11674,24 @@ export class AppMessagesManager extends AppManager {
 
   private onUpdateMessageReactions = (update: Update.updateMessageReactions) => {
     const {peer, msg_id, top_msg_id, saved_peer_id} = update;
-    let {reactions, local} = update;
+    let reactions: MessageReactions.messageReactions | undefined = update.reactions;
+    let {local} = update;
     const channelId = (peer as Peer.peerChannel).channel_id;
     const mid = this.appMessagesIdsManager.generateMessageId(msg_id, channelId);
-    const threadId = this.appMessagesIdsManager.generateMessageId(top_msg_id, channelId);
+    const threadId = top_msg_id ? this.appMessagesIdsManager.generateMessageId(top_msg_id, channelId) : undefined;
     const peerId = this.appPeersManager.getPeerId(peer);
-    const monoforumThreadId = this.getMonoforumThreadId(peerId, saved_peer_id);
-    const message: MyMessage = this.getMessageByPeer(peerId, mid);
+    const message = this.getMessageByPeer(peerId, mid);
+    const monoforumThreadId = this.getMonoforumThreadId(peerId, saved_peer_id || message?.saved_peer_id);
 
     // TODO: Check if we can avoid refetching the dialog in case we have enough messages to measure the changes ourselves
-    if(monoforumThreadId) this.monoforumDialogsStorage.updateDialogIfExists(peerId, monoforumThreadId);
+    // * a read of ours, which comes without the thread, is counted below: the server may not have taken it yet and would answer with the old count
+    if(saved_peer_id && monoforumThreadId) this.monoforumDialogsStorage.updateDialogIfExists(peerId, monoforumThreadId);
 
     if(!message) {
+      // a list read whole is not asked for again, and this message is not in it
+      [{}, {threadId}, {monoforumThreadId}].forEach((scope) => {
+        delete this.unreadMentions[this.getUnreadMentionsKey({peerId, ...scope, isReaction: true})];
+      });
       this.fixDialogUnreadMentionsIfNoMessage({peerId, threadId, force: true});
       return;
     }
@@ -11289,13 +11708,23 @@ export class AppMessagesManager extends AppManager {
       return;
     }
 
+    const messageMid = message.mid!;
     const modifyUnreadReactions = (add: boolean) => {
       this.modifyCachedMentionsAndSave({
         peerId,
-        mid: message.mid,
+        mid: messageMid,
         threadId,
         addReaction: add
       });
+
+      if(monoforumThreadId) {
+        this.modifyCachedMentions({peerId, monoforumThreadId, mid: messageMid, isReaction: true, add});
+        const monoforumDialog = this.monoforumDialogsStorage.getDialogByParentIfExists(peerId, monoforumThreadId);
+        if(monoforumDialog) {
+          increment(monoforumDialog, 'unread_reactions_count', add ? 1 : -1);
+          this.rootScope.dispatchEvent('monoforum_dialogs_update', {dialogs: [monoforumDialog]});
+        }
+      }
     };
 
     const recentReactions = reactions?.recent_reactions;
@@ -11307,18 +11736,11 @@ export class AppMessagesManager extends AppManager {
     const isUnread = !recentReactions && reactions?.pFlags.min && reactions.results.length ?
       wasUnread :
       !!recentReactions?.some((reaction) => reaction.pFlags.unread);
-    const recentReaction = message.pFlags.out && !wasUnread && recentReactions?.find((reaction) => {
-      return reaction.pFlags.unread && this.appPeersManager.getPeerId(reaction.peer_id) !== this.appPeersManager.peerId;
+    const unreadReactions = message.pFlags.out && !wasUnread && recentReactions?.filter((reaction) => {
+      return reaction.pFlags.unread &&
+        !reaction.pFlags.my &&
+        this.appPeersManager.getPeerId(reaction.peer_id) !== this.appPeersManager.peerId;
     });
-    if(recentReaction) {
-      this.getNotifyPeerSettings(peerId).then((notifySettings) => {
-        if(/* notifySettings.muted ||  */!notifySettings.peerTypeNotifySettings.show_previews) return;
-        this.notifyAboutMessage(message, {
-          peerReaction: recentReaction,
-          notifySettings
-        });
-      });
-    }
 
     if(message.pFlags.out && isUnread !== wasUnread) {
       modifyUnreadReactions(isUnread);
@@ -11341,7 +11763,91 @@ export class AppMessagesManager extends AppManager {
     this.modifyMessage(message, (message) => {
       message.reactions = reactions;
     }, undefined, local);
+
+    if(unreadReactions && unreadReactions.length) {
+      this.notifyAboutMessageReaction(
+        peerId,
+        messageMid,
+        unreadReactions,
+        threadId,
+        this.apiUpdatesManager.isInitialSync()
+      );
+    }
   };
+
+  private async notifyAboutMessageReaction(
+    peerId: PeerId,
+    mid: number,
+    unreadReactions: MessagePeerReaction[],
+    explicitThreadId?: number,
+    isInitialSync?: boolean
+  ) {
+    if(this.apiUpdatesManager.shouldWaitForSync(peerId)) {
+      await this.apiUpdatesManager.waitForSync(peerId);
+    }
+
+    const findStillUnread = () => {
+      const currentMessage = this.getMessageByPeer(peerId, mid);
+      const currentRecent = currentMessage?.pFlags.out ? currentMessage.reactions?.recent_reactions : undefined;
+      if(!currentMessage || !currentRecent?.length) {
+        return;
+      }
+
+      const reactions = unreadReactions.filter((candidate) => {
+        const candidatePeerId = this.appPeersManager.getPeerId(candidate.peer_id);
+        return currentRecent.some((reaction) => (
+          reaction.pFlags.unread &&
+          this.appPeersManager.getPeerId(reaction.peer_id) === candidatePeerId &&
+          reactionsEqual(reaction.reaction, candidate.reaction)
+        ));
+      });
+      return reactions.length ? {message: currentMessage, reactions} : undefined;
+    };
+
+    const initial = findStillUnread();
+    if(!initial) {
+      return;
+    }
+
+    const threadId = this.getMessageForumThreadId(peerId, initial.message, explicitThreadId);
+    const notifySettings = await this.getNotifyPeerSettings(peerId, threadId).catch(noop);
+    if(!notifySettings || notifySettings.muted || !notifySettings.peerTypeNotifySettings.show_previews) {
+      return;
+    }
+
+    const reactionNotify = await this.appNotificationsManager.getMessageReactionNotifySettings(
+      initial.reactions.map((reaction) => this.appPeersManager.getPeerId(reaction.peer_id))
+    ).catch(noop);
+    if(!reactionNotify) {
+      return;
+    }
+
+    const latest = findStillUnread();
+    if(!latest) {
+      return;
+    }
+
+    if(this.appNotificationsManager.isPeerLocalMuted({peerId, respectType: true, threadId})) {
+      return;
+    }
+
+    const peerReaction = latest.reactions.find((reaction) => (
+      this.appPeersManager.getPeerId(reaction.peer_id) === reactionNotify.fromPeerId
+    ));
+    if(!peerReaction) {
+      return;
+    }
+
+    const soundOff = this.appNotificationsManager.isPeerLocalSoundOff({peerId, threadId}) || reactionNotify.soundOff;
+    return this.notifyAboutMessage(latest.message, {
+      peerReaction,
+      notifySettings: {
+        ...notifySettings,
+        soundOff
+      },
+      isInitialSync
+    });
+  }
 
   private onUpdateDialogUnreadMark = (update: Update.updateDialogUnreadMark) => {
     if(update.peer._ !== 'dialogPeer') {
@@ -11413,13 +11919,11 @@ export class AppMessagesManager extends AppManager {
 
     this.forgetAnchoredEphemeralsAtMids(peerId, [mid]);
 
-    const oldMessage: Message = this.getMessageFromStorage(storage, mid);
+    const oldMessage = this.getMessageFromStorage(storage, mid)!;
     const richMessageChanged = this.releaseEditedMessageRichMedia(oldMessage, message);
     const newMessage = this.modifyMessage(oldMessage, () => {
       this.saveMessages([message], {storage});
-      const newMessage: Message = this.getMessageFromStorage(storage, mid);
-
-      return newMessage;
+      return this.getMessageFromStorage(storage, mid)!;
     }, false, true);
 
     // * a channel's ids are its own: another channel's post of the same number has the same mid
@@ -11442,6 +11946,7 @@ export class AppMessagesManager extends AppManager {
     const isTopMessage = dialog?.top_message === mid;
     if((message as Message.messageService).clear_history) {
       if(isTopMessage) {
+        this.clearSearchCountersCache(peerId);
         this.rootScope.dispatchEvent('dialog_flush', {peerId, dialog});
       }
 
@@ -11457,13 +11962,13 @@ export class AppMessagesManager extends AppManager {
         (newMessage as Message.message).pFlags?.edit_hide ? ['reactions', 'edit_date'] : ['reactions']
       );
 
-      const newReactions = (newMessage as Message.message | Message.messageService).reactions;
-      (newMessage as Message.message | Message.messageService).reactions = oldMessage.reactions;
+      const newReactions = newMessage.reactions;
+      newMessage.reactions = oldMessage.reactions;
       this.apiUpdatesManager.processLocalUpdate({
         _: 'updateMessageReactions',
         peer: this.appPeersManager.getOutputPeer(peerId),
         msg_id: message.id,
-        reactions: newReactions
+        reactions: newReactions!
       });
     }
 
@@ -11507,12 +12012,22 @@ export class AppMessagesManager extends AppManager {
 
     if(message.saved_peer_id && peerId !== this.rootScope.myId) {
       const monoforumThreadId = this.getMonoforumThreadId(peerId, message.saved_peer_id);
-      const monoforumDialog = this.monoforumDialogsStorage.getDialogByParent(peerId, monoforumThreadId);
+      const monoforumDialog = monoforumThreadId ? this.monoforumDialogsStorage.getDialogByParent(peerId, monoforumThreadId) : undefined;
 
       if(monoforumDialog?.top_message === mid)
         this.rootScope.dispatchEvent('monoforum_dialogs_update', {dialogs: [monoforumDialog]})
     }
   };
+
+  private onUpdateReadMonoForumInbox = (update: Update.updateReadMonoForumInbox) => {
+    this.onUpdateReadHistory(update);
+    this.refreshMonoforumUnreadCount(update.channel_id.toPeerId(true));
+  };
+
+  /** A thread's read takes only the messages in memory off the dialog's count: the server knows what is left. */
+  private refreshMonoforumUnreadCount(peerId: PeerId) {
+    if(this.getDialogOnly(peerId)) this.reloadConversation(peerId);
+  }
 
   private onUpdateReadHistory = (update: Update.updateReadChannelDiscussionInbox | Update.updateReadChannelDiscussionOutbox
     | Update.updateReadHistoryInbox | Update.updateReadHistoryOutbox
@@ -11577,9 +12092,9 @@ export class AppMessagesManager extends AppManager {
         continue;
       }
 
-      const message: MyMessage = storage.get(mid);
+      const message = storage.get(mid);
 
-      if(message.pFlags.out !== isOut) {
+      if(!message || message.pFlags.out !== isOut) {
         continue;
       }
 
@@ -11614,17 +12129,17 @@ export class AppMessagesManager extends AppManager {
       }
 
       if(isMonoforum && !isStale) {
-        const monoforumDialog = this.monoforumDialogsStorage.getDialogByParent(peerId, messageThreadId);
-        if(!message.pFlags.out && monoforumDialog) {
+        const monoforumDialog = messageThreadId ? this.monoforumDialogsStorage.getDialogByParentIfExists(peerId, messageThreadId) : undefined;
+        if(!message.pFlags.out && monoforumDialog && monoforumDialog.peerId !== undefined) {
           monoforumDialogsTouched[monoforumDialog.peerId] = monoforumDialog;
           increment(monoforumDialog, 'unread_count', -1);
-          if(isMentionUnread(message)) {
-            increment(monoforumDialog, 'unread_reactions_count', -1);
-          }
         }
       }
 
-      this.rootScope.dispatchEvent('notification_cancel', `msg_${this.getAccountNumber()}_${peerId}_${mid}`);
+      // * the other side reading our scheduled message does not take back the notification that it was sent
+      if(!isOut) {
+        this.rootScope.dispatchEvent('notification_cancel', `msg_${this.getAccountNumber()}_${peerId}_${mid}`);
+      }
     }
 
     // * the loop above reaches only messages in memory: a read from another client for an unloaded history is applied as a range, for a whole peer only (a thread shares the id space and would cancel notifications of unread threads)
@@ -11644,13 +12159,16 @@ export class AppMessagesManager extends AppManager {
     if(foundDialog) {
       if(!isStale) {
         if(isOut) foundDialog.read_outbox_max_id = maxId;
-        else foundDialog.read_inbox_max_id = maxId;
+        else if(!monoforumThreadId) foundDialog.read_inbox_max_id = maxId;
       }
 
       if(!isOut && !isStale) {
-        let setCount: number;
+        let setCount: number | undefined;
         if(stillUnreadCount !== undefined) {
           setCount = stillUnreadCount;
+        } else if(monoforumThreadId) {
+          // the dialog counts all of its threads
+          setCount = Math.max(foundDialog.unread_count, 0);
         } else if(
           newUnreadCount < 0 ||
           maxId >= foundDialog.top_message ||
@@ -11677,7 +12195,7 @@ export class AppMessagesManager extends AppManager {
       this.rootScope.dispatchEvent('dialog_unread', {peerId, dialog: foundDialog});
       this.dialogsStorage.setDialogToState(foundDialog);
 
-      if(!foundAffected && !isStale && stillUnreadCount === undefined && !isOut && foundDialog.unread_count) {
+      if(!foundAffected && !isStale && stillUnreadCount === undefined && !isOut && !monoforumThreadId && foundDialog.unread_count) {
         if(isForumTopic(foundDialog)) {
           this.dialogsStorage.getForumTopicById(peerId, threadId);
         } else  {
@@ -11723,11 +12241,14 @@ export class AppMessagesManager extends AppManager {
     const threadId = topMsgId ? this.appMessagesIdsManager.generateMessageId(topMsgId, channelId) : undefined;
     const mids = (update as Update.updateReadMessagesContents).messages.map((id) => this.appMessagesIdsManager.generateMessageId(id, channelId));
     const peerId = channelId ? channelId.toPeerId(true) : this.findPeerIdByMids(mids);
+    if(!peerId) {
+      return;
+    }
     const isForum = this.appPeersManager.isForum(peerId);
     const isBotforum = this.appPeersManager.isBotforum(peerId);
     for(let i = 0, length = mids.length; i < length; ++i) {
       const mid = mids[i];
-      let message: MyMessage = this.getMessageByPeer(peerId, mid);
+      let message = this.getMessageByPeer(peerId, mid);
       if(message) {
         if(message.pFlags.media_unread) {
           // capture the mention-unread state BEFORE clearing media_unread (`isMentionUnread` needs it)
@@ -11739,9 +12260,7 @@ export class AppMessagesManager extends AppManager {
 
           if(wasMentionUnread) {
             // * a read made here (readMessages) names no topic: the mention comes off the message's own, or the topic's count stays up
-            const mentionThreadId = threadId ?? (isForum || isBotforum ?
-              getMessageThreadId(message as Message.message, {isForum, isBotforum}) :
-              undefined);
+            const mentionThreadId = this.getMessageForumThreadId(peerId, message, threadId);
             this.modifyCachedMentionsAndSave({peerId, mid, threadId: mentionThreadId, addMention: false});
 
             if(mentionThreadId && (isForum || isBotforum)) {
@@ -11766,9 +12285,9 @@ export class AppMessagesManager extends AppManager {
 
           this.rootScope.dispatchEvent('message_edit', {
             message,
-            storageKey: this.getHistoryMessagesStorage(message.peerId).key,
+            storageKey: this.getHistoryMessagesStorage(message.peerId!).key,
             peerId,
-            mid: message.mid
+            mid: message.mid!
           });
         }
 
@@ -11776,15 +12295,13 @@ export class AppMessagesManager extends AppManager {
           const {reactions: newReactions, local} = this.appReactionsManager.readReactions(message);
 
           // scope the re-dispatched reaction update to the message's topic: without top_msg_id it lands on the parent dialog and the TOPIC's unread_reactions_count never decrements
-          const reactionThreadId = threadId ?? ((isForum || isBotforum) ?
-            getMessageThreadId(message as Message.message, {isForum, isBotforum}) :
-            undefined);
+          const reactionThreadId = this.getMessageForumThreadId(peerId, message, threadId);
           this.apiUpdatesManager.processLocalUpdate({
             _: 'updateMessageReactions',
             peer: this.appPeersManager.getOutputPeer(peerId),
             msg_id: message.id,
             top_msg_id: reactionThreadId ? getServerMessageId(reactionThreadId) : undefined,
-            reactions: newReactions,
+            reactions: newReactions!,
             local
           });
         }
@@ -11792,14 +12309,18 @@ export class AppMessagesManager extends AppManager {
         this.fixDialogUnreadMentionsIfNoMessage({peerId, threadId});
         this.fixDialogUnreadMentionsIfNoMessage({peerId, threadId, isReaction: true});
         this.fixDialogUnreadMentionsIfNoMessage({peerId, threadId, isPollVote: true});
+
+        const monoforumThreadId = this.getMonoforumThreadId(peerId, (update as Update.updateChannelReadMessagesContents).saved_peer_id);
+        if(monoforumThreadId) this.monoforumDialogsStorage.updateDialogIfExists(peerId, monoforumThreadId);
       }
     }
 
     this.rootScope.dispatchEvent('messages_media_read', {peerId, mids});
   };
 
-  private isChannelServerMidAtOrBefore(mid: number, maxMid: number) {
-    return Number.isInteger(mid) &&
+  private isChannelServerMidAtOrBefore(mid: number | undefined, maxMid: number) {
+    return mid !== undefined &&
+      Number.isInteger(mid) &&
       !this.isEphemeralMessageId(mid) &&
       !isLegacyMessageId(mid) &&
       getServerMessageId(mid) > 0 &&
@@ -11896,7 +12417,10 @@ export class AppMessagesManager extends AppManager {
         const mid = +key.slice(keyPrefix.length);
         if(this.isChannelServerMidAtOrBefore(mid, maxMid)) {
           mids.add(mid);
-          if(map === this.richMessages) cached.set(mid, map.get(key));
+          if(map === this.richMessages) {
+            const p = map.get(key);
+            if(p) cached.set(mid, p);
+          }
         }
       }
     }
@@ -11963,10 +12487,11 @@ export class AppMessagesManager extends AppManager {
 
         const replyTo = message.reply_to;
         if(replyTo?._ !== 'messageReplyHeader' || !replyTo.reply_to_msg_deleted) continue;
-        const replyToPeerId = this.getReplyToPeerId(replyTo, message.peerId);
+        const replyToPeerId = this.getReplyToPeerId(replyTo, message.peerId!);
         const replyToMid = message.reply_to_mid;
         if(
           replyToPeerId !== peerId ||
+          replyToMid === undefined ||
           replyToMid <= minMid ||
           !this.isChannelServerMidAtOrBefore(replyToMid, previousMinMid) ||
           this.deletedMessages.has(`${replyToPeerId}_${replyToMid}`)
@@ -12107,6 +12632,11 @@ export class AppMessagesManager extends AppManager {
     }
 
     this.clearChannelCutoffMissingMessages(peerId, availableMinId);
+    // * a hint at a post the history was cleared past goes (tdesktop's clearedUpTill)
+    const hintedDialog = this.getDialogOnly(peerId);
+    if(hintedDialog?.topMessageHint && this.isChannelServerMidAtOrBefore(hintedDialog.topMessageHint, availableMinId)) {
+      this.clearChannelTopMessageHint(hintedDialog, true);
+    }
 
     const loadedMids = [...(this.messagesStorageByPeerId[peerId]?.keys() || [])]
     .filter((mid) => this.isChannelServerMidAtOrBefore(mid, availableMinId));
@@ -12115,8 +12645,8 @@ export class AppMessagesManager extends AppManager {
       // these ids are already generated (unlike every other producer): safe only because generateMessageId strips the offset before re-adding it
       messages: loadedMids,
       channel_id: channelId,
-      pts: undefined,
-      pts_count: undefined
+      pts: 0,
+      pts_count: 0
     };
     // Channel cutoffs can be lowered, so expiring their messages must leave them eligible for transcription storage again.
     const alreadyReconciledMids = this.onUpdateDeleteMessages(
@@ -12150,7 +12680,7 @@ export class AppMessagesManager extends AppManager {
     const singleMessageMaps = [
       pendingSingles,
       ...(this.inFlightSingleMessages.get(peerId) || [])
-    ].filter(Boolean);
+    ].filter((m): m is Map<number, CancellablePromise<MyMessage | undefined>> => !!m);
     for(const singleMessages of singleMessageMaps) {
       for(const [mid, promise] of singleMessages) {
         if(!this.isChannelServerMidAtOrBefore(mid, availableMinId)) continue;
@@ -12164,7 +12694,7 @@ export class AppMessagesManager extends AppManager {
     for(const key in this.pinnedMessages || {}) {
       if(+key !== peerId && !key.startsWith(peerId + '_')) continue;
       const maxId = this.pinnedMessages[key].maxId;
-      if(this.isChannelServerMidAtOrBefore(maxId, availableMinId)) deletedMids.add(maxId);
+      if(maxId !== undefined && this.isChannelServerMidAtOrBefore(maxId, availableMinId)) deletedMids.add(maxId);
     }
     this.flushPinnedMessagesCache(peerId);
 
@@ -12192,14 +12722,15 @@ export class AppMessagesManager extends AppManager {
   ) => {
     const channelId = (update as Update.updateDeleteChannelMessages).channel_id;
     let mids = (update as any as Update.updateDeleteChannelMessages).messages.map((id) => this.appMessagesIdsManager.generateMessageId(id, channelId));
-    const peerId: PeerId = channelId ? channelId.toPeerId(true) : (update as LocalUpdateDeleteMessages).peerId ?? this.findPeerIdByMids(mids);
+    const channelPeerId = channelId ? channelId.toPeerId(true) : undefined;
+    const peerId: PeerId | undefined = channelPeerId ?? (update as LocalUpdateDeleteMessages).peerId ?? this.findPeerIdByMids(mids);
 
     // Delete widget storage before looking for a loaded message. Legacy batches can cover several chats or entirely unloaded messages.
     if(options.deleteWidgetStorage !== false) {
       const transcriptions = options.deleteLocalTranscriptions !== false;
-      if(channelId) {
-        this.appWidgetsManager.deleteWidgetStorage(peerId, mids);
-        if(transcriptions) this.getLocalTranscriptionsStore().deleteMessages(peerId, mids);
+      if(channelPeerId) {
+        this.appWidgetsManager.deleteWidgetStorage(channelPeerId, mids);
+        if(transcriptions) this.getLocalTranscriptionsStore().deleteMessages(channelPeerId, mids);
       } else {
         this.appWidgetsManager.deleteWidgetStorageByLegacyMids(mids, peerId);
         if(transcriptions) this.getLocalTranscriptionsStore().deleteLegacyMids(mids);
@@ -12237,7 +12768,7 @@ export class AppMessagesManager extends AppManager {
     const ephemeralIds: number[] = [];
     mids = mids.filter((mid) => {
       const message = this.getMessageByPeer(peerId, mid);
-      if(!this.isDeliveredEphemeralMessage(message)) {
+      if(!message || !this.isDeliveredEphemeralMessage(message)) {
         return true;
       }
 
@@ -12254,7 +12785,10 @@ export class AppMessagesManager extends AppManager {
     if(options.clearSearchCounters !== false) this.clearSearchCountersCache(peerId);
 
     const deletesChatPhoto = peerId.isAnyChat() &&
-      mids.some((mid) => isChatPhotoMessage(this.getMessageByPeer(peerId, mid)));
+      mids.some((mid) => {
+        const message = this.getMessageByPeer(peerId, mid);
+        return !!message && isChatPhotoMessage(message);
+      });
 
     const historyUpdated = this.handleDeletedMessages(
       peerId,
@@ -12315,6 +12849,9 @@ export class AppMessagesManager extends AppManager {
     const dialog = this.getDialogOnly(peerId);
     if(dialog) {
       dialogs.unshift({dialog, counts: historyUpdated});
+      if(dialog.topMessageHint && mids.includes(dialog.topMessageHint)) {
+        this.clearChannelTopMessageHint(dialog, true);
+      }
     }
 
     dialogs.forEach(({dialog, counts}) => {
@@ -12322,7 +12859,7 @@ export class AppMessagesManager extends AppManager {
       const isSaved = isSavedDialog(dialog);
       const _isDialog = isDialog(dialog);
       const affected = !!(counts.unreadMentions || counts.unread || counts.unreadReactions);
-      const releaseUnreadCount = affected && this.dialogsStorage.prepareDialogUnreadCountModifying(dialog);
+      const releaseUnreadCount = affected ? this.dialogsStorage.prepareDialogUnreadCountModifying(dialog) : undefined;
 
       if(!isSaved && counts.unread) {
         dialog.unread_count = Math.max(0, dialog.unread_count - counts.unread);
@@ -12337,7 +12874,7 @@ export class AppMessagesManager extends AppManager {
       }
 
       if(affected) {
-        releaseUnreadCount();
+        releaseUnreadCount?.();
         // * refresh chat-folder membership: deleting unread messages can drop unread_count to 0, which must remove the dialog from exclude_read folders
         this.dialogsStorage.processDialogForFilters(dialog);
 
@@ -12347,7 +12884,7 @@ export class AppMessagesManager extends AppManager {
       }
 
       if(historyUpdated.msgs.has(dialog.top_message)) {
-        const historyStorage = this.getHistoryStorage(dialog.peerId, _isDialog ? undefined : getDialogKey(dialog));
+        const historyStorage = this.getHistoryStorage(dialog.peerId!, _isDialog ? undefined : getDialogKey(dialog));
         const slice = historyStorage.history.first;
 
         // If there are some temporary messages in the history, we still want to reload the dialog in case it was fully deleted (e.g. from other client)
@@ -12356,10 +12893,12 @@ export class AppMessagesManager extends AppManager {
         if(slice.isEnd(SliceEnd.Bottom) && hasMessages) {
           const mid = slice[0];
           const message = this.getMessageByPeer(peerId, mid);
-          this.setDialogTopMessage(message, dialog);
+          if(message) {
+            this.setDialogTopMessage(message, dialog);
+          }
         } else if(isTopic) {
           this.dialogsStorage.getForumTopicById(peerId, dialog.id);
-        } else if(isSaved) {
+        } else if(isSaved && dialog.savedPeerId !== undefined) {
           this.dialogsStorage.getSavedDialogById(dialog.savedPeerId);
         } else {
           this.reloadConversation(peerId);
@@ -12371,7 +12910,9 @@ export class AppMessagesManager extends AppManager {
 
     for(const {parentPeerId, peerId} of monoforumDialogs) {
       // TODO: Do not refetch if the top_message was not deleted or the new top_message is cached
-      this.monoforumDialogsStorage.updateDialogsByPeerId({parentPeerId, ids: [peerId]});
+      if(parentPeerId !== undefined && peerId !== undefined) {
+        this.monoforumDialogsStorage.updateDialogsByPeerId({parentPeerId, ids: [peerId]});
+      }
     }
 
     return historyUpdated.msgs;
@@ -12422,6 +12963,7 @@ export class AppMessagesManager extends AppManager {
   };
 
   private onUpdateChannelReload = (update: Update.updateChannelReload) => {
+    if(!update.channel_id) return;
     const peerId = update.channel_id.toPeerId(true);
 
     this.flushStoragesByPeerId(peerId);
@@ -12482,8 +13024,8 @@ export class AppMessagesManager extends AppManager {
       this.onUpdateNewMessage({
         _: 'updateNewMessage',
         message,
-        pts: undefined,
-        pts_count: undefined
+        pts: 0,
+        pts_count: 0
       });
     }
   };
@@ -12520,7 +13062,7 @@ export class AppMessagesManager extends AppManager {
         }, storage);
       }
 
-      this.resetPinnedMessagesCache(peerId, mids, pinned);
+      this.resetPinnedMessagesCache(peerId, mids, !!pinned);
     });
   };
 
@@ -12549,22 +13091,30 @@ export class AppMessagesManager extends AppManager {
   private onUpdateNewScheduledMessage = (update: Update.updateNewScheduledMessage) => {
     const message = update.message as MyMessage;
     const peerId = this.getMessagePeer(message);
+    const channelId = this.appPeersManager.isChannel(peerId) ? peerId.toChatId() : undefined;
+    const mid = this.appMessagesIdsManager.generateMessageId(message.id, channelId);
+
+    // * a video sent to a big channel at once: the server schedules it itself till it is processed (tdesktop applyConvertToScheduledOnSend)
+    const fullMid = makeFullMid(peerId, mid);
+    const randomId = this.pendingByMessageId[fullMid];
+    if(randomId && this.pendingByRandomId[randomId]?.storage.type === 'history') {
+      delete this.pendingByMessageId[fullMid];
+      this.cancelPendingMessage(String(randomId), true);
+      this.rootScope.dispatchEvent('sent_to_scheduled', {peerId, isVideoProcessing: !!(message as Message.message).pFlags.video_processing_pending});
+    }
 
     const storage = this.scheduledMessagesStorage[peerId];
     if(!storage) {
       return;
     }
 
-    const channelId = this.appPeersManager.isChannel(peerId) ? peerId.toChatId() : undefined;
-    const mid = this.appMessagesIdsManager.generateMessageId(message.id, channelId);
-
     const oldMessage = this.getMessageFromStorage(storage, mid);
-    let richMessageChanged: boolean;
+    let richMessageChanged = false;
     if(oldMessage) {
       richMessageChanged = this.releaseEditedMessageRichMedia(oldMessage, message);
     }
     this.saveMessages([message], {storage, isScheduled: true});
-    const newMessage = this.getMessageFromStorage(storage, mid);
+    const newMessage = this.getMessageFromStorage(storage, mid)!;
 
     // * a send's own message may come before its update: it is still the send's to finish (onUpdateNewMessage asks checkPendingMessage either way)
     const pendingMessage = this.checkPendingMessage(message);
@@ -12574,7 +13124,7 @@ export class AppMessagesManager extends AppManager {
 
     if(oldMessage) {
       this.handleEditedMessage(oldMessage, newMessage, storage, richMessageChanged);
-      this.rootScope.dispatchEvent('message_edit', {storageKey: storage.key, peerId, mid: message.mid, message});
+      this.rootScope.dispatchEvent('message_edit', {storageKey: storage.key, peerId, mid: message.mid!, message});
     } else {
       this.rootScope.dispatchEvent('scheduled_new', message as Message.message);
     }
@@ -12622,7 +13172,7 @@ export class AppMessagesManager extends AppManager {
     });
   };
 
-  private applyForumTopicEdit(
+  public applyForumTopicEdit(
     peerId: PeerId,
     topicId: number,
     edit: Pick<MessageAction.messageActionTopicEdit, 'title' | 'icon_emoji_id' | 'closed' | 'hidden'>
@@ -12723,7 +13273,10 @@ export class AppMessagesManager extends AppManager {
 
     this.pendingTranscriptionScopes.delete(id);
     ids.add(id);
-    if(ids.size > SCHEDULED_TRANSCRIPTIONS_MAX) ids.delete(ids.values().next().value);
+    if(ids.size > SCHEDULED_TRANSCRIPTIONS_MAX) {
+      const firstId = ids.values().next().value;
+      if(firstId !== undefined) ids.delete(firstId);
+    }
   }
 
   private isScopeTranscription(id: string, scheduled: boolean) {
@@ -12788,13 +13341,17 @@ export class AppMessagesManager extends AppManager {
 
   public setDialogToStateIfMessageIsTop(message: MyMessage) {
     if(this.isMessageIsTopMessage(message)) {
-      this.dialogsStorage.setDialogToState(this.getDialogOnly(message.peerId));
+      const dialog = this.getDialogOnly(message.peerId!);
+      if(dialog) {
+        this.dialogsStorage.setDialogToState(dialog);
+      }
     }
   }
 
   public isMessageIsTopMessage(message: MyMessage) {
+    if(!message.peerId) return false;
     const dialog = this.getDialogOnly(message.peerId);
-    return dialog && dialog.top_message === message.mid;
+    return !!dialog && dialog.top_message === message.mid;
   }
 
   private updateMessageRepliesIfNeeded(threadMessage: MyMessage, add: boolean) {
@@ -12807,14 +13364,16 @@ export class AppMessagesManager extends AppManager {
 
           this.updateMessage(peerId.toPeerId(), +mid, 'replies_updated');
         } else if(threadMessage.reply_to) {
-          const threadId = +threadKey.split('_').pop();
-          const originalMessage = this.getMessageByPeer(threadMessage.peerId, threadId) as Message.message;
+          const threadId = +threadKey.split('_').pop()!;
+          const originalMessage = this.getMessageByPeer(threadMessage.peerId!, threadId) as Message.message;
           const replies = originalMessage?.replies;
           if(replies) {
             this.modifyMessage(originalMessage, (message) => {
               const replies = message.replies;
-              replies.replies = Math.max(0, replies.replies + (add ? 1 : -1));
-              this.rootScope.dispatchEvent('replies_short_update', message);
+              if(replies) {
+                replies.replies = Math.max(0, replies.replies + (add ? 1 : -1));
+                this.rootScope.dispatchEvent('replies_short_update', message);
+              }
             });
           }
         }
@@ -12844,8 +13403,8 @@ export class AppMessagesManager extends AppManager {
     return threadKey;
   }
 
-  public updateMessage(peerId: PeerId, mid: number, broadcastEventName?: 'replies_updated'): Promise<Message.message> {
-    const promise: Promise<Message.message> = Promise.resolve(this.reloadMessage(peerId, mid, true)).then(() => {
+  public updateMessage(peerId: PeerId, mid: number, broadcastEventName?: 'replies_updated'): Promise<Message.message | undefined> {
+    const promise: Promise<Message.message | undefined> = Promise.resolve(this.reloadMessage(peerId, mid, true)).then(() => {
       const message = this.getMessageByPeer(peerId, mid) as Message.message;
       if(!message) {
         return;
@@ -12877,7 +13436,7 @@ export class AppMessagesManager extends AppManager {
         });
       }
 
-      this.gramTransferDrafts.settle(randomId, message.mid);
+      this.gramTransferDrafts.settle(randomId, message.mid!);
       delete this.pendingByMessageId[fullMid];
     }
 
@@ -12888,11 +13447,12 @@ export class AppMessagesManager extends AppManager {
   }
 
   public mutePeer(options: {peerId: PeerId, muteUntil: number, threadId?: number}) {
-    if(!(options = this.appNotificationsManager.validatePeerSettings(options))) {
+    const validated = this.appNotificationsManager.validatePeerSettings(options);
+    if(!validated) {
       return;
     }
 
-    const {peerId, muteUntil, threadId} = options;
+    const {peerId, muteUntil, threadId} = validated;
     const peer = this.appPeersManager.getInputPeerById(peerId);
     return this.appNotificationsManager.editNotifySettings(threadId ? {
       _: 'inputNotifyForumTopic',
@@ -12931,7 +13491,10 @@ export class AppMessagesManager extends AppManager {
 
     const appConfig = await this.apiManager.getAppConfig();
     if(appConfig.freeze_since_date) {
-      const username = appConfig.freeze_appeal_url.split('/').pop();
+      const username = appConfig.freeze_appeal_url?.split('/').pop();
+      if(!username) {
+        return false;
+      }
       const peer = await this.appUsersManager.resolveUsername(username);
       return peerId === peer.id.toPeerId(peer._ !== 'user');
     }
@@ -12963,12 +13526,12 @@ export class AppMessagesManager extends AppManager {
       this.getHistoryStorage(peerId),
       threadId ? this.getHistoryStorage(peerId, threadId) : undefined
     ]
-    .filter(Boolean)
+    .filter((s): s is HistoryStorage => !!s)
     .forEach((storage) => {
       storage.history.delete(tempId);
     });
 
-    const tempMessage: MyMessage = this.getMessageFromStorage(storage, tempId);
+    const tempMessage = this.getMessageFromStorage(storage, tempId);
     if(tempMessage) {
       this.updateMessageContextForDeletion(tempMessage, true, finalMessage.mid);
       delete finalMessage.pFlags.is_outgoing;
@@ -12985,11 +13548,12 @@ export class AppMessagesManager extends AppManager {
 
     delete this.pendingByRandomId[randomId];
     this.deletePendingTopMsg(peerId, tempId);
-    if(storage.type === 'history') (storage.sentFromTempId ??= new Map()).set(finalMessage.mid, tempId);
+    const finalMid = finalMessage.mid!;
+    if(storage.type === 'history') (storage.sentFromTempId ??= new Map()).set(finalMid, tempId);
 
     // Move widget storage to the server ID even if the temporary message was flushed before the send completed.
     if((finalMessage as Message.message).media?._ === 'messageMediaWidget') {
-      this.appWidgetsManager.onWidgetMessageSent(peerId, tempId, finalMessage.mid);
+      this.appWidgetsManager.onWidgetMessageSent(peerId, tempId, finalMid);
     }
 
     this.finalizePendingMessageCallbacks(storage, tempId, finalMessage);
@@ -13028,15 +13592,15 @@ export class AppMessagesManager extends AppManager {
           if(photo) this.updatePhoto(photo as Photo.photo, id);
           else if(document) this.updateDocument(document as Document.document, id);
         });
-      } else if(message.media._ === 'messageMediaPoll' && tempMessage?._ === 'message' && tempMessage.media._ === 'messageMediaPoll') {
-        const updateMedia = (prevMedia: MessageMedia | InputMedia, newMedia: MessageMedia | InputMedia) => {
-          if(prevMedia?._ === 'messageMediaPhoto' && newMedia?._ === 'messageMediaPhoto' && newMedia.photo?._ === 'photo') {
-            this.updatePhoto(newMedia.photo, '' + prevMedia.photo.id)
+      } else if(message.media?._ === 'messageMediaPoll' && tempMessage?._ === 'message' && tempMessage.media?._ === 'messageMediaPoll') {
+        const updateMedia = (prevMedia?: MessageMedia | InputMedia, newMedia?: MessageMedia | InputMedia) => {
+          if(prevMedia?._ === 'messageMediaPhoto' && prevMedia.photo?._ === 'photo' && newMedia?._ === 'messageMediaPhoto' && newMedia.photo?._ === 'photo') {
+            this.updatePhoto(newMedia.photo, '' + prevMedia.photo.id);
           }
-          if(prevMedia?._ === 'messageMediaDocument' && newMedia?._ === 'messageMediaDocument' && newMedia.document?._ === 'document') {
-            this.updateDocument(newMedia.document, '' + prevMedia.document.id)
+          if(prevMedia?._ === 'messageMediaDocument' && prevMedia.document?._ === 'document' && newMedia?._ === 'messageMediaDocument' && newMedia.document?._ === 'document') {
+            this.updateDocument(newMedia.document, '' + prevMedia.document.id);
           }
-        }
+        };
 
         const prevPollId = tempMessage.media.poll.id;
         delete this.appPollsManager.polls[prevPollId];
@@ -13062,20 +13626,21 @@ export class AppMessagesManager extends AppManager {
       return;
     }
 
+    const messageMid = message.mid!;
     if(!(tempMessage as Message.message).reply_markup && (message as Message.message).reply_markup) {
       setTimeout(() => { // TODO: refactor it to normal buttons adding
-        if(!this.getMessageFromStorage(storage, message.mid)) {
+        if(!this.getMessageFromStorage(storage, messageMid)) {
           return;
         }
 
-        this.rootScope.dispatchEvent('message_edit', {storageKey: storage.key, peerId: message.peerId, mid: message.mid, message});
+        this.rootScope.dispatchEvent('message_edit', {storageKey: storage.key, peerId: message.peerId!, mid: messageMid, message});
       }, 0);
     }
 
     this.handleReleasingMessage(tempMessage, storage);
     this.onMessageModification(message, storage);
 
-    this.rootScope.dispatchEvent('message_sent', {storageKey: storage.key, tempId, tempMessage, mid: message.mid, message});
+    this.rootScope.dispatchEvent('message_sent', {storageKey: storage.key, tempId, tempMessage, mid: messageMid, message});
   }
 
   private updatePhoto(newPhoto: Photo.photo, photoId: string) {
@@ -13141,11 +13706,11 @@ export class AppMessagesManager extends AppManager {
     const emptyMessageReactionsList = {
       reactions: [] as MessagePeerReaction[],
       count: 0,
-      next_offset: undefined as string
+      next_offset: undefined as string | undefined
     };
 
     if(
-      isEphemeralMessageId(message?.mid) ||
+      (message?.mid !== undefined && isEphemeralMessageId(message.mid)) ||
       (message?._ === 'message' && message.pFlags.ephemeral)
     ) {
       return {
@@ -13161,9 +13726,9 @@ export class AppMessagesManager extends AppManager {
     limit ??= canViewMessageReadParticipants ? 100 : 50;
 
     return Promise.all([
-      canViewMessageReadParticipants && !reaction && !skipReadParticipants ? this.getMessageReadParticipants(message.peerId, message.mid).catch(() => [] as ReadParticipantDate[]) : [] as ReadParticipantDate[],
+      canViewMessageReadParticipants && !reaction && !skipReadParticipants ? this.getMessageReadParticipants(message.peerId!, message.mid!).catch(() => [] as ReadParticipantDate[]) : [] as ReadParticipantDate[],
 
-      !skipReactionsList ? this.appReactionsManager.getMessageReactionsList(message.peerId, message.mid, limit, reaction, offset).catch((err) => emptyMessageReactionsList) : emptyMessageReactionsList
+      !skipReactionsList ? this.appReactionsManager.getMessageReactionsList(message.peerId!, message.mid!, limit, reaction, offset).catch((err) => emptyMessageReactionsList) : emptyMessageReactionsList
     ]).then(([readParticipantDates, messageReactionsList]) => {
       const filteredReadParticipants = readParticipantDates.slice();
       forEachReverse(filteredReadParticipants, ({user_id}, idx, arr) => {
@@ -13230,16 +13795,18 @@ export class AppMessagesManager extends AppManager {
   }
 
   public async canViewMessageReadParticipants(message: MyMessage) {
+    const peerId = message?.peerId;
     if(
       !message ||
+      !peerId ||
       this.isEphemeralMessage(message) ||
       message.pFlags.is_outgoing ||
       !message.pFlags.out ||
       message.pFlags.unread ||
-      message.peerId === this.appPeersManager.peerId ||
-      this.appPeersManager.isBroadcast(message.peerId) ||
-      this.appPeersManager.isMonoforum(message.peerId) ||
-      this.appPeersManager.isBot(message.peerId) ||
+      peerId === this.appPeersManager.peerId ||
+      this.appPeersManager.isBroadcast(peerId) ||
+      this.appPeersManager.isMonoforum(peerId) ||
+      this.appPeersManager.isBot(peerId) ||
       (message as Message.message).pFlags.is_scheduled
     ) {
       return false;
@@ -13247,13 +13814,16 @@ export class AppMessagesManager extends AppManager {
 
     const appConfig = await this.apiManager.getAppConfig();
     const diff = tsNow(true) - message.date;
-    if(message.peerId.isUser()) {
-      const userFull = await this.appProfileManager.getProfile(message.peerId.toUserId());
-      return diff < appConfig.pm_read_date_expire_period && !userFull.pFlags.read_dates_private;
+    if(peerId.isUser()) {
+      const userFull = await this.appProfileManager.getProfile(peerId.toUserId());
+      return appConfig.pm_read_date_expire_period !== undefined && diff < appConfig.pm_read_date_expire_period && !userFull.pFlags.read_dates_private;
     }
 
-    const chat = this.appChatsManager.getChat(message.peerId.toChatId()) as Chat.chat | Chat.channel;
-    return chat.participants_count <= appConfig.chat_read_mark_size_threshold &&
+    const chat = this.appChatsManager.getChat(peerId.toChatId()) as Chat.chat | Chat.channel;
+    return chat.participants_count !== undefined &&
+      appConfig.chat_read_mark_size_threshold !== undefined &&
+      appConfig.chat_read_mark_expire_period !== undefined &&
+      chat.participants_count <= appConfig.chat_read_mark_size_threshold &&
       diff < appConfig.chat_read_mark_expire_period;
   }
 
@@ -13274,12 +13844,15 @@ export class AppMessagesManager extends AppManager {
       this.appPeersManager.saveApiPeers(views);
 
       for(let i = 0, length = mids.length; i < length; ++i) {
-        this.apiUpdatesManager.processLocalUpdate({
-          _: 'updateChannelMessageViews',
-          channel_id: peerId.toChatId(),
-          id: mids[i],
-          views: views.views[i].views
-        });
+        const count = views.views[i]?.views;
+        if(count !== undefined) {
+          this.apiUpdatesManager.processLocalUpdate({
+            _: 'updateChannelMessageViews',
+            channel_id: peerId.toChatId(),
+            id: mids[i],
+            views: count
+          });
+        }
       }
     });
   }
@@ -13398,8 +13971,8 @@ export class AppMessagesManager extends AppManager {
   public getWelcomeMessagesMids(peerId: PeerId) {
     const storage = this.getWelcomeMessagesStorage(peerId);
     return [...storage.values()]
-    .sort((a, b) => (a.date - b.date) || (a.mid - b.mid))
-    .map((message) => message.mid);
+    .sort((a, b) => (a.date - b.date) || (a.mid! - b.mid!))
+    .map((message) => message.mid!);
   }
 
   public getWelcomeMessages(peerId: PeerId): Promise<number[]> {
@@ -13473,8 +14046,8 @@ export class AppMessagesManager extends AppManager {
 
   private editWelcomeMessage(
     message: Message.message,
-    text: string,
-    options: Parameters<AppMessagesManager['editMessage']>[2],
+    text: string | undefined,
+    options: Parameters<AppMessagesManager['editMessage']>[2] = {},
     inputRichMessage?: InputRichMessage
   ) {
     let entities = options.entities || [];
@@ -13484,9 +14057,9 @@ export class AppMessagesManager extends AppManager {
 
     const invoke = () => this.apiManager.invokeApi('ephemeral.editMessage', {
       welcome: true,
-      peer: this.appPeersManager.getInputPeerById(message.peerId),
+      peer: this.appPeersManager.getInputPeerById(message.peerId!),
       receiver_id: {_: 'inputUserEmpty'},
-      id: getServerMessageId(message.mid),
+      id: getServerMessageId(message.mid!),
       invert_media: inputRichMessage ? undefined : options.invertMedia,
       message: inputRichMessage ? undefined : text,
       entities: inputRichMessage ? undefined : this.getInputEntities(entities),
@@ -13532,7 +14105,10 @@ export class AppMessagesManager extends AppManager {
     return promise.then(noop);
   }
 
-  public deleteScheduledMessages(peerId: PeerId, mids: number[]) {
+  public async deleteScheduledMessages(peerId: PeerId, mids: number[]) {
+    mids = mids.filter((mid) => !this.cancelFailedSend(this.getScheduledMessageByPeer(peerId, mid)) && !isTempId(mid));
+    if(!mids.length) return;
+
     return this.apiManager.invokeApi('messages.deleteScheduledMessages', {
       peer: this.appPeersManager.getInputPeerById(peerId),
       id: mids.map((mid) => getServerMessageId(mid))
@@ -13557,7 +14133,7 @@ export class AppMessagesManager extends AppManager {
     if(message.peerId !== REPLIES_PEER_ID) {
       message = this.getMessageWithReplies(message);
       const replies = message?.replies;
-      if(!(replies && replies.pFlags.comments && replies.channel_id.toChatId() !== REPLIES_HIDDEN_CHANNEL_ID)) {
+      if(!(replies && replies.pFlags.comments && replies.channel_id && replies.channel_id.toChatId() !== REPLIES_HIDDEN_CHANNEL_ID)) {
         return;
       }
     }
@@ -13584,7 +14160,7 @@ export class AppMessagesManager extends AppManager {
     if(threadId) {
       if(this.appPeersManager.isBotforum(peerId)) {
         return HistoryType.Topic;
-      } else if(peerId.isUser()) {
+      } else if(peerId && peerId.isUser()) {
         return HistoryType.Saved;
       } else if(this.appPeersManager.isForum(peerId)) {
         return HistoryType.Topic;
@@ -13598,7 +14174,7 @@ export class AppMessagesManager extends AppManager {
 
   public processRequestHistoryOptions(options: RequestHistoryOptions & {backLimit?: number, historyStorage?: HistoryStorage}) {
     options.offsetId ??= 0;
-    options.historyType ??= this.getHistoryType(options.peerId, {threadId: options.threadId, monoforumPeerId: options.monoforumThreadId});
+    options.historyType ??= this.getHistoryType(options.peerId ?? NULL_PEER_ID, {threadId: options.threadId, monoforumPeerId: options.monoforumThreadId});
     options.searchType ??= getSearchType(options);
     if(options.savedReaction) {
       options.savedReaction = options.savedReaction.filter(Boolean);
@@ -13614,7 +14190,7 @@ export class AppMessagesManager extends AppManager {
 
       if(options.backLimit) {
         options.addOffset = -options.backLimit;
-        options.limit += options.backLimit;
+        options.limit = (options.limit ?? 0) + options.backLimit;
       }
     }
 
@@ -13624,7 +14200,7 @@ export class AppMessagesManager extends AppManager {
 
     options.historyStorage ??= options.searchType ?
       this.getSearchStorage(options) :
-      this.getHistoryStorage(options.peerId, options.monoforumThreadId || options.threadId);
+      this.getHistoryStorage(options.peerId!, options.monoforumThreadId || options.threadId);
 
     return options;
   }
@@ -13636,11 +14212,12 @@ export class AppMessagesManager extends AppManager {
   }): Promise<HistoryResult> | HistoryResult {
     this.processRequestHistoryOptions(options);
 
-    const {historyStorage, limit, addOffset, offsetId, offsetPeerId, needRealOffsetIdOffset} = options;
+    const historyStorage = options.historyStorage!;
+    const {limit, addOffset, offsetId, offsetPeerId, needRealOffsetIdOffset} = options;
 
-    const isPeerRestrictedPromise = options.peerId ?
+    const isPeerRestrictedPromise = (options.peerId ?
       this.appPeersManager.isPeerRestricted(options.peerId) :
-      false;
+      false) as MaybePromise<boolean>;
     if(isPeerRestrictedPromise instanceof Promise) {
       return isPeerRestrictedPromise.then(() => this.getHistory(options));
     } else if(isPeerRestrictedPromise) {
@@ -13654,11 +14231,19 @@ export class AppMessagesManager extends AppManager {
     }
 
     const getPossibleSlice = () => {
-      let haveSlice: ReturnType<SlicedArray<any>['sliceMe']>
+      if(limit === undefined) {
+        return;
+      }
+
+      let haveSlice: ReturnType<SlicedArray<any>['sliceMe']>;
       if(historyStorage.searchHistory) {
-        haveSlice = historyStorage.searchHistory.sliceMe(offsetId ? `${offsetPeerId}_${offsetId}` : undefined, addOffset, limit);
+        haveSlice = historyStorage.searchHistory.sliceMe(
+          (offsetId ? `${offsetPeerId ?? 0}_${offsetId}` : '') as `${PeerId}_${number}`,
+          addOffset ?? 0,
+          limit
+        );
       } else {
-        haveSlice = historyStorage.history.sliceMe(offsetId, addOffset, limit);
+        haveSlice = historyStorage.history.sliceMe(offsetId ?? 0, addOffset ?? 0, limit);
       }
 
       return haveSlice;
@@ -13692,7 +14277,7 @@ export class AppMessagesManager extends AppManager {
         history: Array.from(haveSlice.slice),
         isEnd: haveSlice.slice.getEnds(),
         offsetIdOffset: haveSlice.offsetIdOffset,
-        messages: options.isCacheableSearch ? haveSlice.slice.map((str) => this.getMessageByPeer(+str.split('_')[0], +str.split('_')[1])) : undefined
+        messages: options.isCacheableSearch ? haveSlice.slice.map((str) => this.getMessageByPeer(+str.split('_')[0], +str.split('_')[1])).filter((m): m is MyMessage => !!m) : undefined
       };
     }
 
@@ -13714,8 +14299,12 @@ export class AppMessagesManager extends AppManager {
     return this.fillHistoryStorage(
       options as Modify<typeof options, {historyStorage: HistoryStorage}>
     ).then((historyResult) => {
+      if(!historyResult) {
+        throw makeError('MIDDLEWARE');
+      }
+
       if(options.searchType === 'uncached') {
-        const mids = historyResult.messages.map((message) => message.mid);
+        const mids = historyResult.messages.map((message) => message.mid!);
 
         return {
           count: (historyResult as MessagesMessages.messagesMessagesSlice).count ?? historyStorage.count,
@@ -13735,7 +14324,7 @@ export class AppMessagesManager extends AppManager {
       if(needRealOffsetIdOffset) {
         offsetIdOffset = (historyResult as MessagesMessages.messagesMessagesSlice).offset_id_offset || 0;
       } else {
-        offsetIdOffset = slice?.offsetIdOffset || historyStorage.count;
+        offsetIdOffset = slice?.offsetIdOffset || historyStorage.count || 0;
       }
 
       return {
@@ -13743,7 +14332,7 @@ export class AppMessagesManager extends AppManager {
         history: Array.from(f),
         isEnd,
         offsetIdOffset,
-        messages: options.isCacheableSearch ? f.map((v) => this.getMessageByPeer(v.split('_')[0].toPeerId(), +v.split('_')[1])) : undefined
+        messages: options.isCacheableSearch ? f.map((v) => this.getMessageByPeer(v.split('_')[0].toPeerId(), +v.split('_')[1])).filter((m): m is MyMessage => !!m) : undefined
       };
     });
   }
@@ -13766,7 +14355,7 @@ export class AppMessagesManager extends AppManager {
     const {length} = historyResult.messages;
     const fromNewest = !options.offsetId && !options.addOffset;
     // A full page from the newest message can look like both ends when the server omits the count, even if older pages exist.
-    if(reachesBothEnds && (!fromNewest || length < options.limit)) {
+    if(reachesBothEnds && (!fromNewest || (options.limit !== undefined && length < options.limit))) {
       return length;
     }
 
@@ -13787,12 +14376,14 @@ export class AppMessagesManager extends AppManager {
   } & Pick<RequestHistoryOptions, 'limit' | 'addOffset' | 'offsetId' | 'offsetPeerId' | 'peerId' | 'inputFilter'>) {
     const {offset_id_offset, messages} = historyResult as MessagesMessages.messagesMessagesSlice;
 
-    const mids = messages.map(({mid}) => mid);
+    const mids = messages.map(({mid}) => mid!);
 
     const count = (historyResult as MessagesMessages.messagesMessagesSlice).count || messages.length;
 
-    const topWasMeantToLoad = addOffset < 0 ? limit + addOffset : limit;
-    const bottomWasMeantToLoad = Math.abs(addOffset);
+    const _addOffset = addOffset ?? 0;
+    const _limit = limit ?? 0;
+    const topWasMeantToLoad = _addOffset < 0 ? _limit + _addOffset : _limit;
+    const bottomWasMeantToLoad = Math.abs(_addOffset);
 
     // * means global search
     // * have to reset offsetId, because messages aren't sorted and can be loaded only from the top
@@ -13806,7 +14397,7 @@ export class AppMessagesManager extends AppManager {
     let isOffsetIncluded = false;
 
     const serverOffsetId = offsetId && getServerMessageId(offsetId);
-    if(serverOffsetId) {
+    if(serverOffsetId && offsetId !== undefined) {
       let i = 0;
       for(const length = mids.length; i < length; ++i) {
         if(offsetId > mids[i]) {
@@ -13821,7 +14412,7 @@ export class AppMessagesManager extends AppManager {
 
     if(offsetIdOffset !== undefined) {
       isTopEnd = offsetIdOffset >= (count - topWasMeantToLoad) || count < topWasMeantToLoad;
-      isBottomEnd = !offsetIdOffset || (addOffset < 0 && (offsetIdOffset + addOffset) <= 0);
+      isBottomEnd = !offsetIdOffset || (_addOffset < 0 && (offsetIdOffset + _addOffset) <= 0);
     } else if(serverOffsetId) {
       if(topWasMeantToLoad) isTopEnd = topLoaded < topWasMeantToLoad;
       if(bottomWasMeantToLoad) isBottomEnd = bottomLoaded < bottomWasMeantToLoad;
@@ -13867,9 +14458,9 @@ export class AppMessagesManager extends AppManager {
     const {messages} = historyResult as MessagesMessages.messagesMessagesSlice;
     const isEnd = this.isHistoryResultEnd(options);
     const {count, offsetIdOffset, mids} = isEnd;
-    const migration = this.getMigration(peerId);
+    const migration = peerId ? this.getMigration(peerId) : undefined;
 
-    let unjoinedMigrationMid: number;
+    let unjoinedMigrationMid: number | undefined;
     if(migration && historyStorage && historyStorage.type !== 'replies') {
       if(migration.prev) {
         if(options.migrationJoinMid && mids.length) {
@@ -13902,7 +14493,7 @@ export class AppMessagesManager extends AppManager {
       offsetIdOffset <= count &&
       (addOffset || 0) >= 0 && // ! warning
       !searchSlicedArray &&
-      !!historyStorage.history.findSlice(offsetId)
+      !!historyStorage?.history.findSlice(offsetId)
     ) {
       let i = 0;
       for(const length = mids.length; i < length; ++i) {
@@ -13914,7 +14505,7 @@ export class AppMessagesManager extends AppManager {
       mids.splice(i, 0, offsetId);
     }
 
-    let slice: Slice<any>, hadSlice: boolean;
+    let slice: Slice<any> | undefined, hadSlice: boolean;
     if(!count) {
       slice = slicedArray.slice;
       hadSlice = true;
@@ -13934,7 +14525,7 @@ export class AppMessagesManager extends AppManager {
       }
     }
 
-    if(hadSlice) {
+    if(hadSlice && slice) {
       if(isEnd.isTopEnd) {
         slice.setEnd(SliceEnd.Top);
       }
@@ -13943,19 +14534,19 @@ export class AppMessagesManager extends AppManager {
         slice.setEnd(SliceEnd.Bottom);
       }
 
-      if(historyStorage?.awaitsChannelJoined && slice.length) {
+      if(historyStorage?.awaitsChannelJoined && slice.length && peerId) {
         this.insertChannelJoinedService(peerId, historyStorage, slice);
       }
     }
 
-    return {slice, mids, messages, unjoinedMigrationMid, ...isEnd};
+    return {...isEnd, slice: slice!, mids, messages, unjoinedMigrationMid};
   }
 
   private async fillHistoryStorage(options: RequestHistoryOptions & {
     historyStorage: HistoryStorage,
     recursion?: boolean,
     cutoffAttempt?: number
-  }): Promise<Exclude<MessagesMessages, MessagesMessages.messagesMessagesNotModified>> {
+  }): Promise<Exclude<MessagesMessages, MessagesMessages.messagesMessagesNotModified> | undefined> {
     const {
       offsetId,
       historyStorage,
@@ -13969,7 +14560,7 @@ export class AppMessagesManager extends AppManager {
 
     const wasMaxId = historyStorage.maxId;
     const middleware = this.middleware.get();
-    let migration = this.getMigration(peerId);
+    let migration = peerId ? this.getMigration(peerId) : undefined;
 
     let requestPeerId = peerId;
     if(offsetId && migration?.prev && getServerMessageId(offsetId) === offsetId) {
@@ -13982,7 +14573,7 @@ export class AppMessagesManager extends AppManager {
 
     const isRequestingLegacy = requestPeerId !== peerId;
     const isRequestingGlobalCacheable = options.searchType === 'cached' && options.isCacheableSearch;
-    if(isRequestingGlobalCacheable && historyStorage.nextRate) {
+    if(isRequestingGlobalCacheable && historyStorage.nextRate && historyStorage.searchHistory) {
       const last = historyStorage.searchHistory.last;
       const [peerId, mid] = last[last.length - 1].split('_');
       // * the key already holds the mid, don't look up a message that can be gone by now
@@ -14036,14 +14627,14 @@ export class AppMessagesManager extends AppManager {
     const pageCount = this.getHistoryResultCount(historyResult);
     const pageOffsetIdOffset = (historyResult as MessagesMessages.messagesMessagesSlice).offset_id_offset ??
       (offsetId && (historyResult as MessagesMessages.messagesMessagesSlice).count === undefined ?
-        messages.filter((message) => message.mid >= offsetId).length :
+        messages.filter((message) => message.mid! >= offsetId).length :
         0);
 
     if(!isRequestingLegacy) {
       historyStorage.count = this.getHistoryStorageCountFromResult(historyStorage, historyResult, options, isTopEnd && isBottomEnd);
     }
 
-    if(!inputFilter) for(let i = 0, length = messages.length; i < length; ++i) {
+    if(!inputFilter && peerId) for(let i = 0, length = messages.length; i < length; ++i) {
       const message = messages[i] as MyMessage;
       if(this.mergeReplyKeyboard(historyStorage, message)) {
         this.rootScope.dispatchEvent('history_reply_markup', {peerId});
@@ -14057,7 +14648,7 @@ export class AppMessagesManager extends AppManager {
         const first = historyStorage.history.first;
         if(first !== slice) {
           // * a message still being sent in the slice is newer than the page: it stays at the page's newest end, as on a send into the loaded chat; an ephemeral media placeholder never becomes the last message (keepOutOfDialog), so it goes with the slice
-          const messagesStorage = this.getHistoryMessagesStorage(peerId);
+          const messagesStorage = this.getHistoryMessagesStorage(peerId!);
           const sending = first.filter((mid) => {
             if(mid <= newMaxId) return false;
             const message = this.getMessageFromStorage(messagesStorage, mid);
@@ -14073,7 +14664,7 @@ export class AppMessagesManager extends AppManager {
         if(historyStorage.maxId !== newMaxId) {
           historyStorage._maxId = slice[0]; // ! WARNING
 
-          if(!options.previewOnly) {
+          if(!options.previewOnly && peerId) {
             // when top_message is deleted but cached
             this.reloadConversation(peerId);
           }
@@ -14083,10 +14674,10 @@ export class AppMessagesManager extends AppManager {
 
     // Even a page that stops short of the newest end can overlap and extend the slice that already reaches it.
     const first = historyStorage.history?.first;
-    if(!inputFilter && first?.isEnd(SliceEnd.Bottom) && first[0] > historyStorage.maxId) {
+    if(!inputFilter && first?.isEnd(SliceEnd.Bottom) && historyStorage.maxId !== undefined && first[0] > historyStorage.maxId) {
       historyStorage._maxId = first[0];
 
-      if(!options.previewOnly) {
+      if(!options.previewOnly && peerId) {
         this.reloadConversation(peerId);
       }
     }
@@ -14098,7 +14689,7 @@ export class AppMessagesManager extends AppManager {
       const eraseUnfilledGroupedMessages = (bottom: boolean, messages: Message.message[]) => {
         const messagesSlice = (bottom ? messages : messages.slice().reverse()).slice(0, MESSAGES_ALBUM_MAX_SIZE);
         const groupedIds = messagesSlice.map((message) => message.grouped_id);
-        const slice = messagesSlice[0] && historyStorage.history.findSlice(messagesSlice[0].mid);
+        const slice = messagesSlice[0]?.mid !== undefined && historyStorage.history.findSlice(messagesSlice[0].mid);
         if(
           groupedIds[0] &&
           groupedIds[0] !== groupedIds[MESSAGES_ALBUM_MAX_SIZE - 1] &&
@@ -14107,7 +14698,7 @@ export class AppMessagesManager extends AppManager {
           !slice.slice.isEnd(bottom ? SliceEnd.Bottom : SliceEnd.Top)
         ) {
           messagesSlice.forEach((message) => {
-            if(message.grouped_id === groupedIds[0]) {
+            if(message.grouped_id === groupedIds[0] && message.mid !== undefined) {
               historyStorage.history.delete(message.mid);
             }
           });
@@ -14132,7 +14723,7 @@ export class AppMessagesManager extends AppManager {
         const {
           isEnd,
           history,
-          messages = history.map((mid) => this.getMessageByPeer(peerId, mid))
+          messages = history.map((mid) => this.getMessageByPeer(peerId!, mid))
         } = await this.getHistory({
           ...options,
           offsetId: (bottom ? firstMessage : lastMessage).mid,
@@ -14163,7 +14754,7 @@ export class AppMessagesManager extends AppManager {
     if(options.threadId) {
       if(isTopEnd && options.historyType === HistoryType.Thread) {
         const last = historyStorage.history.last;
-        const firstMessage = this.getMessageByPeer(peerId, options.threadId/* last[last.length - 1] */) as Message.message;
+        const firstMessage = this.getMessageByPeer(peerId!, options.threadId/* last[last.length - 1] */) as Message.message;
         const message = this.getDiscussionRootMessage(firstMessage);
         if(!message) {
           return historyResult;
@@ -14195,19 +14786,21 @@ export class AppMessagesManager extends AppManager {
       return historyResult;
     }
 
-    migration ??= this.getMigration(peerId);
+    migration ??= peerId ? this.getMigration(peerId) : undefined;
 
     // * only a page that came short of the older side ran out of the supergroup's: one given more of the older ones
     // * than asked (nothing newer to give) holds none of its oldest, and has nothing to take from the group's
     if(migration?.prev && topLoaded < topWasMeantToLoad && !isTopEnd) {
       const toLoad = topWasMeantToLoad - topLoaded;
-      let migrationJoinMid: number;
+      let migrationJoinMid: number | undefined;
       if(inputFilter) {
         const supergroupSlice = messages.length ?
           slice :
           (offsetId ? historyStorage.history.findSlice(offsetId)?.slice : undefined);
-        for(let i = (supergroupSlice?.length ?? 0) - 1; i >= 0 && migrationJoinMid === undefined; --i) {
-          if(!isLegacyMessageId(supergroupSlice[i])) migrationJoinMid = supergroupSlice[i];
+        if(supergroupSlice) {
+          for(let i = supergroupSlice.length - 1; i >= 0 && migrationJoinMid === undefined; --i) {
+            if(!isLegacyMessageId(supergroupSlice[i])) migrationJoinMid = supergroupSlice[i];
+          }
         }
       }
 
@@ -14219,6 +14812,9 @@ export class AppMessagesManager extends AppManager {
         addOffset: 0,
         migrationJoinMid
       });
+      if(!migratedResult) {
+        return;
+      }
 
       historyResult.messages.push(...migratedResult.messages);
 
@@ -14241,11 +14837,14 @@ export class AppMessagesManager extends AppManager {
       const toLoad = bottomWasMeantToLoad - bottomLoaded;
       const migratedResult = await this.fillHistoryStorage({
         ...options,
-        offsetId: this.appMessagesIdsManager.generateMessageId(1, peerId.toChatId()),
+        offsetId: this.appMessagesIdsManager.generateMessageId(1, peerId!.toChatId()),
         limit: toLoad,
         addOffset: -toLoad,
         migrationJoinMid: unjoinedMigrationMid
       });
+      if(!migratedResult) {
+        return;
+      }
 
       historyResult.messages.unshift(...migratedResult.messages);
 
@@ -14329,7 +14928,7 @@ export class AppMessagesManager extends AppManager {
       inputFilter,
       minDate,
       maxDate,
-      historyType = this.getHistoryType(peerId, {threadId}),
+      historyType = this.getHistoryType(peerId ?? NULL_PEER_ID, {threadId}),
       chatType,
       communityId,
       fromPeerId,
@@ -14345,7 +14944,7 @@ export class AppMessagesManager extends AppManager {
       limit += 1;
     }
 
-    const offsetMessage = offsetId && this.getMessageByPeer(offsetPeerId || peerId, offsetId);
+    const offsetMessage = offsetId ? this.getMessageByPeer(offsetPeerId || peerId || NULL_PEER_ID, offsetId) : undefined;
     offsetPeerId ??= offsetMessage?.peerId;
 
     offsetId = getServerMessageId(offsetId) || 0;
@@ -14374,14 +14973,14 @@ export class AppMessagesManager extends AppManager {
     if(isPublicHashtag || isPublicPosts) {
       const searchOptions: ChannelsSearchPosts = {
         ...commonOptions,
-        offset_rate: nextRate,
+        offset_rate: nextRate ?? 0,
         offset_peer: this.appPeersManager.getInputPeerById(offsetPeerId)
       };
       if(isPublicHashtag) {
-        searchOptions.hashtag = query.slice(1)
+        searchOptions.hashtag = (query || '').slice(1);
       } else {
-        searchOptions.query = query
-        searchOptions.allow_paid_stars = allowStars
+        searchOptions.query = query;
+        searchOptions.allow_paid_stars = allowStars;
       }
 
       method = 'channels.searchPosts';
@@ -14415,7 +15014,7 @@ export class AppMessagesManager extends AppManager {
         filter: inputFilter as any as MessagesFilter,
         min_date: minDate,
         max_date: maxDate,
-        offset_rate: nextRate,
+        offset_rate: nextRate ?? 0,
         offset_peer: this.appPeersManager.getInputPeerById(offsetPeerId),
         folder_id: communityId ? undefined : folderId,
         community: communityId ? this.appChatsManager.getChannelInput(communityId) : undefined,
@@ -14437,8 +15036,8 @@ export class AppMessagesManager extends AppManager {
     } else if(historyType === HistoryType.Monoforum) {
       const getSavedHistoryOptions: MessagesGetSavedHistory = {
         ...commonOptions,
-        parent_peer: this.appPeersManager.getInputPeerById(peerId),
-        peer: this.appPeersManager.getInputPeerById(monoforumThreadId)
+        parent_peer: this.appPeersManager.getInputPeerById(peerId!),
+        peer: this.appPeersManager.getInputPeerById(monoforumThreadId!)
       };
 
       method = 'messages.getSavedHistory';
@@ -14486,7 +15085,7 @@ export class AppMessagesManager extends AppManager {
         this.saveApiResult(historyResult);
 
       // mirror `pFlags.pinned` onto messages of a pinned-filter query: `onUpdatePinnedMessages` only fires for changes pushed this session
-        if(inputFilter?._ === 'inputMessagesFilterPinned' && messages.length) {
+        if(inputFilter?._ === 'inputMessagesFilterPinned' && messages.length && peerId) {
           const channelId = this.appPeersManager.isChannel(peerId) ? peerId.toChatId() : undefined;
           const storage = this.getHistoryMessagesStorage(peerId);
           for(const message of messages) {
@@ -14501,7 +15100,7 @@ export class AppMessagesManager extends AppManager {
           }
         }
 
-        if('pts' in historyResult) {
+        if('pts' in historyResult && peerId) {
           this.apiUpdatesManager.addChannelState(peerId.toChatId(), historyResult.pts);
         }
 
@@ -14522,7 +15121,9 @@ export class AppMessagesManager extends AppManager {
               break;
             }
 
-            this.appChatsManager.forbidChannel(peerId.toChatId());
+            if(peerId) {
+              this.appChatsManager.forbidChannel(peerId.toChatId());
+            }
             break;
         }
 
@@ -14532,7 +15133,7 @@ export class AppMessagesManager extends AppManager {
   }
 
   private settleSingleMessageRequests(
-    requests: Map<number, CancellablePromise<Message.message | Message.messageService>>
+    requests: Map<number, CancellablePromise<Message.message | Message.messageService | undefined>>
   ) {
     for(const [mid, promise] of requests) {
       promise.resolve(this.generateEmptyMessage(mid));
@@ -14565,7 +15166,7 @@ export class AppMessagesManager extends AppManager {
 
   private retrySingleMessageRequests(
     peerId: PeerId,
-    requests: Map<number, CancellablePromise<Message.message | Message.messageService>>
+    requests: Map<number, CancellablePromise<Message.message | Message.messageService | undefined>>
   ) {
     let queued = this.needSingleMessages.get(peerId);
     for(const [mid, promise] of requests) {
@@ -14702,7 +15303,7 @@ export class AppMessagesManager extends AppManager {
     return batchPromise;
   }
 
-  public reloadMessage(peerId: PeerId, mid: number, overwrite?: boolean): MaybePromise<MyMessage> {
+  public reloadMessage(peerId: PeerId, mid: number, overwrite?: boolean): MaybePromise<MyMessage | undefined> {
     let message = this.getMessageByPeer(peerId, mid);
     if(this.isEphemeralMessage(message) || this.isEphemeralMessageId(mid)) {
       this.rootScope.dispatchEvent('messages_downloaded', {peerId, mids: [mid]});
@@ -14738,7 +15339,7 @@ export class AppMessagesManager extends AppManager {
     }
   }
 
-  public reloadMessages(peerId: PeerId, mid: number[], overwrite?: boolean): MaybePromise<MyMessage[]> {
+  public reloadMessages(peerId: PeerId, mid: number[], overwrite?: boolean): MaybePromise<(MyMessage | undefined)[]> {
     return callbackifyAll(mid.map((mid) => {
       return this.reloadMessage(peerId, mid, overwrite);
     }), (messages) => messages);
@@ -14809,20 +15410,22 @@ export class AppMessagesManager extends AppManager {
   private clearMessageReplyTo(message: MyMessage) {
     let cleared = false;
     if(!message) return cleared;
-    message = this.getMessageByPeerOrFromLogs(message.peerId, message.mid);
-    if(!message || (message.reply_to as MessageReplyHeader.messageReplyHeader).reply_to_msg_deleted) return cleared;
-    this.modifyMessage(message, (message) => {
+    const found = this.getMessageByPeerOrFromLogs(message.peerId!, message.mid!);
+    if(!found || (found.reply_to as MessageReplyHeader.messageReplyHeader).reply_to_msg_deleted) return cleared;
+    this.modifyMessage(found, (message) => {
       (message.reply_to as MessageReplyHeader.messageReplyHeader).reply_to_msg_deleted = true;
-    }, this.getHistoryMessagesStorage(message.peerId), true);
+    }, this.getHistoryMessagesStorage(found.peerId!), true);
     cleared = true;
     return cleared;
   }
 
   public fetchMessageReplyTo(message: MyMessage) {
     if(!message) return this.generateEmptyMessage(0);
-    message = this.getMessageByPeerOrFromLogs(message.peerId, message.mid);
-    if(!message?.reply_to) return this.generateEmptyMessage(0);
-    const replyTo = message.reply_to;
+    const found = this.getMessageByPeerOrFromLogs(message.peerId!, message.mid!);
+    if(!found?.reply_to) return this.generateEmptyMessage(0);
+    message = found;
+    const peerId = message.peerId!;
+    const replyTo = found.reply_to;
     if(replyTo._ === 'messageReplyStoryHeader') {
       const result = this.appStoriesManager.getStoryById(this.appPeersManager.getPeerId(replyTo.peer), replyTo.story_id);
       return callbackify(result, (story) => {
@@ -14831,33 +15434,37 @@ export class AppMessagesManager extends AppManager {
     }
 
     if(replyTo.pFlags.reply_to_ephemeral) {
-      const originalMessage = this.getMessageByPeer(message.peerId, message.reply_to_mid);
+      const originalMessage = message.reply_to_mid !== undefined ? this.getMessageByPeer(peerId, message.reply_to_mid) : undefined;
       if(!originalMessage && this.clearMessageReplyTo(message)) {
         this.dispatchMessageEditEvent(
           message,
-          this.getHistoryMessagesStorage(message.peerId).key
+          this.getHistoryMessagesStorage(peerId).key
         );
       }
 
       return originalMessage;
     }
 
-    const replyToPeerId = this.getReplyToPeerId(replyTo, message.peerId);
-    const result = this.reloadMessage(replyToPeerId, message.reply_to_mid);
+    if(message.reply_to_mid === undefined) {
+      return this.generateEmptyMessage(0);
+    }
+
+    const replyToPeerId = this.getReplyToPeerId(replyTo, peerId);
+    const replyToMid = message.reply_to_mid;
+    const result = this.reloadMessage(replyToPeerId, replyToMid);
     return callbackify(result, (originalMessage) => {
       if(
         !originalMessage &&
-        !this.isMessageIdUnavailableByChannelCutoff(replyToPeerId, message.reply_to_mid)
+        !this.isMessageIdUnavailableByChannelCutoff(replyToPeerId, replyToMid)
       ) { // ! break the infinite loop
         this.clearMessageReplyTo(message);
       }
 
       if(message._ === 'messageService' && result instanceof Promise) {
-        const peerId = message.peerId;
         this.rootScope.dispatchEvent('message_edit', {
           storageKey: `${peerId}_history`,
           peerId: peerId,
-          mid: message.mid,
+          mid: message.mid!,
           message
         });
 
@@ -14881,7 +15488,7 @@ export class AppMessagesManager extends AppManager {
   }
 
   // * at most once in 5 s per kind of file (as tdesktop SendProgressManager), then for sure: the other side shows it for 6 s, past setTyping's own wait
-  private sendUploadAction(peerId: PeerId, threadId: number, action: SendMessageAction) {
+  private sendUploadAction(peerId: PeerId, threadId: number | undefined, action: SendMessageAction) {
     threadId = this.getForumThreadId(peerId, threadId);
     const key = this.getTypingKey(peerId, threadId) + '_' + action._;
     const now = Date.now();
@@ -14915,7 +15522,7 @@ export class AppMessagesManager extends AppManager {
       return Promise.resolve(false);
     }
 
-    let inputRichMessage: InputRichMessage.inputRichMessage;
+    let inputRichMessage: InputRichMessage.inputRichMessage | undefined;
     if(
       action._ === 'inputSendMessageRichMessageDraftAction' &&
       action.rich_message._ === 'inputRichMessage'
@@ -14992,10 +15599,12 @@ export class AppMessagesManager extends AppManager {
   ) {
     const media = (message as Message.message).media;
     const isScheduled = storage.type === 'scheduled';
-    const mediaContext = this.getMessageReferenceContext(message.peerId, message.mid, isScheduled);
+    const peerId = message.peerId!;
+    const mid = message.mid!;
+    const mediaContext = this.getMessageReferenceContext(peerId, mid, isScheduled);
     if(media) {
-      const c = (media as MessageMedia.messageMediaWebPage).webpage as WebPage.webPage || media as MessageMedia.messageMediaPhoto | MessageMedia.messageMediaDocument;
-      const smth: Photo.photo | MyDocument = (c as MessageMedia.messageMediaPhoto).photo as any || (c as MessageMedia.messageMediaDocument).document as any;
+      const c = media._ === 'messageMediaWebPage' && media.webpage._ === 'webPage' ? media.webpage : media;
+      const smth = ('photo' in c && c.photo?._ === 'photo' ? c.photo : undefined) || ('document' in c && c.document?._ === 'document' ? c.document : undefined);
 
       if(smth) {
         this.releaseMediaResource(smth, mediaContext, true);
@@ -15005,7 +15614,7 @@ export class AppMessagesManager extends AppManager {
       }
 
       if('webpage' in media && media.webpage) {
-        const messageKey = this.appWebPagesManager.getMessageKeyForPendingWebPage(message.peerId, message.mid, isScheduled);
+        const messageKey = this.appWebPagesManager.getMessageKeyForPendingWebPage(peerId, mid, isScheduled);
         this.appWebPagesManager.deleteWebPageFromPending(media.webpage, messageKey);
       }
 
@@ -15018,15 +15627,15 @@ export class AppMessagesManager extends AppManager {
     if(richMessage) {
       this.releaseRichMessage(
         richMessage,
-        this.getRichMessageReferenceContext(message.peerId, message.mid),
+        this.getRichMessageReferenceContext(peerId, mid),
         preserveMedia
       );
     }
 
-    this.invalidateRichMessage(message.peerId, message.mid);
+    this.invalidateRichMessage(peerId, mid);
 
     if((message as Message.message).summary_from_language) {
-      this.appTranslationsManager.clearSummaries(message.peerId, message.mid);
+      this.appTranslationsManager.clearSummaries(peerId, mid);
     }
   }
 
@@ -15071,7 +15680,7 @@ export class AppMessagesManager extends AppManager {
         this.appTranslationsManager.resetMessageTranslations(peerId, mid);
       }
 
-      const message: MyMessage = this.getMessageFromStorage(storage, mid);
+      const message = this.getMessageFromStorage(storage, mid);
       if(!message) {
         this.fixDialogUnreadMentionsIfNoMessage({peerId});
         this.fixDialogUnreadMentionsIfNoMessage({peerId, isReaction: true});
@@ -15084,7 +15693,7 @@ export class AppMessagesManager extends AppManager {
       }
 
       const threadKey = this.getThreadKey(message);
-      let threadCounts: DeletedMessageCounts;
+      let threadCounts: DeletedMessageCounts | undefined;
       if(threadKey) {
         threadCounts = history.byThreadKey.get(threadKey);
         if(!threadCounts) {
@@ -15107,10 +15716,14 @@ export class AppMessagesManager extends AppManager {
         this.updateMessageRepliesIfNeeded(message, false);
       }
 
-      if(!message.pFlags.out && !message.pFlags.is_outgoing && message.pFlags.unread) {
+      const isUnread = !message.pFlags.out && !message.pFlags.is_outgoing && message.pFlags.unread;
+      if(isUnread || isOwnScheduledMessage(message, this.appPeersManager.peerId)) {
+        this.rootScope.dispatchEvent('notification_cancel', `msg_${this.getAccountNumber()}_${peerId}_${mid}`);
+      }
+
+      if(isUnread) {
         ++history.unread;
         if(threadCounts) ++threadCounts.unread;
-        this.rootScope.dispatchEvent('notification_cancel', `msg_${this.getAccountNumber()}_${peerId}_${mid}`);
 
         if(isMentionUnread(message)) {
           ++history.unreadMentions;
@@ -15161,10 +15774,21 @@ export class AppMessagesManager extends AppManager {
             add: false,
             isReaction: true
           });
+
+          const monoforumThreadId = this.getMonoforumThreadId(peerId, message.saved_peer_id);
+          if(monoforumThreadId) {
+            this.modifyCachedMentions({peerId, monoforumThreadId, mid, isReaction: true, add: false});
+          }
         }
       }
 
       this.deleteMessageFromStorage(storage, mid);
+
+      // * messages refused together (an album, a forward) are paid for together: the request lasts while one of them does
+      const repayRequestId = message?._ === 'message' ? message.repayRequest?.id : undefined;
+      if(repayRequestId && !this.getRefusedTogether(repayRequestId).length) {
+        this.cancelRepayRequest(repayRequestId);
+      }
     }
 
     if(history.grouped) {
@@ -15188,7 +15812,7 @@ export class AppMessagesManager extends AppManager {
     if(changed) {
       this.releaseRichMessage(
         oldMessage.rich_message,
-        this.getRichMessageReferenceContext(oldMessage.peerId, oldMessage.mid),
+        this.getRichMessageReferenceContext(oldMessage.peerId!, oldMessage.mid!),
         false,
         newRichMessage
       );
@@ -15203,7 +15827,7 @@ export class AppMessagesManager extends AppManager {
    */
   public takeMessageEditedAnew(oldMessage: Message.message, newMessage: Message.message) {
     const richMessageChanged = this.releaseEditedMessageRichMedia(oldMessage, newMessage);
-    const storage = this.getHistoryMessagesStorage(newMessage.peerId);
+    const storage = this.getHistoryMessagesStorage(newMessage.peerId!);
     this.handleEditedMessage(oldMessage, newMessage, storage, richMessageChanged);
     this.dispatchMessageEditEvent(newMessage, storage.key);
   }
@@ -15215,8 +15839,10 @@ export class AppMessagesManager extends AppManager {
     richMessageChanged: boolean
   ) {
     if(oldMessage._ === 'message') {
+      const peerId = oldMessage.peerId!;
+      const mid = oldMessage.mid!;
       if((oldMessage.media as MessageMedia.messageMediaWebPage)?.webpage) {
-        const messageKey = this.appWebPagesManager.getMessageKeyForPendingWebPage(oldMessage.peerId, oldMessage.mid, !!oldMessage.pFlags.is_scheduled);
+        const messageKey = this.appWebPagesManager.getMessageKeyForPendingWebPage(peerId, mid, !!oldMessage.pFlags.is_scheduled);
         this.appWebPagesManager.deleteWebPageFromPending((oldMessage.media as MessageMedia.messageMediaWebPage).webpage, messageKey);
       }
 
@@ -15225,24 +15851,24 @@ export class AppMessagesManager extends AppManager {
         this.dispatchGroupedEdit(groupedId, storage, []);
       }
 
-      const isTranslated = this.appTranslationsManager.hasTriedToTranslateMessage(oldMessage.peerId, oldMessage.mid);
+      const isTranslated = this.appTranslationsManager.hasTriedToTranslateMessage(peerId, mid);
       const hasRichSource = !!oldMessage.rich_message ||
         !!(newMessage as Message.message).rich_message ||
-        this.richMessages.has(`${oldMessage.peerId}_${oldMessage.mid}`);
+        this.richMessages.has(`${peerId}_${mid}`);
       if(isTranslated && (
         oldMessage.message !== (newMessage as Message.message).message ||
         !deepEqual(oldMessage.entities, (newMessage as Message.message).entities) ||
         richMessageChanged ||
         hasRichSource
       )) {
-        this.appTranslationsManager.resetMessageTranslations(oldMessage.peerId, oldMessage.mid);
+        this.appTranslationsManager.resetMessageTranslations(peerId, mid);
       }
 
       if(oldMessage.summary_from_language) {
-        this.appTranslationsManager.clearSummaries(oldMessage.peerId, oldMessage.mid);
+        this.appTranslationsManager.clearSummaries(peerId, mid);
       }
 
-      this.invalidateRichMessage(oldMessage.peerId, oldMessage.mid);
+      this.invalidateRichMessage(peerId, mid);
     }
   }
 
@@ -15250,7 +15876,7 @@ export class AppMessagesManager extends AppManager {
     const mids = this.getMidsByGroupedId(groupedId);
     const messages = mids.map((mid) => this.getMessageFromStorage(storage, mid)) as Message.message[];
     this.rootScope.dispatchEvent('grouped_edit', {
-      peerId: messages[0].peerId,
+      peerId: messages[0].peerId!,
       groupedId,
       deletedMids: deletedMids || [],
       messages
@@ -15262,6 +15888,7 @@ export class AppMessagesManager extends AppManager {
     if(
       !isForumTopic(dialog) &&
       !isMonoforumDialog(dialog) &&
+      dialog.peerId &&
       this.appPeersManager.isForum(dialog.peerId) &&
       !dialog.pFlags.view_forum_as_messages
     ) {
@@ -15269,7 +15896,7 @@ export class AppMessagesManager extends AppManager {
       if(forumUnreadCount instanceof Promise) {
         unreadCount = 0;
       } else {
-        unreadCount = forumUnreadCount.count;
+        unreadCount = forumUnreadCount?.count ?? 0;
       }
     }
 
@@ -15280,12 +15907,12 @@ export class AppMessagesManager extends AppManager {
     return !isSavedDialog(dialog) && !!this.getDialogUnreadCount(dialog);
   }
 
-  public canForward(message: Message.message | Message.messageService) {
+  public canForward(message: Message.message | Message.messageService | undefined) {
     return message?._ === 'message' &&
       !isAnchoredEphemeralMessage(message) &&
       !(message as Message.message).pFlags.noforwards &&
       !(message.media as MessageMedia.messageMediaPhoto)?.ttl_seconds &&
-      !this.appPeersManager.noForwards(message.peerId);
+      !this.appPeersManager.noForwards(message.peerId!);
   }
 
   private pushBatchUpdate<E extends keyof BatchUpdates, C extends BatchUpdates[E]>(
@@ -15352,16 +15979,16 @@ export class AppMessagesManager extends AppManager {
     const map = this.getMessagesFromMap(batch);
     for(const [message] of map) {
       toDispatch.push({
-        peerId: message.peerId,
-        mid: message.mid,
-        views: message.views
-      })
+        peerId: message.peerId!,
+        mid: message.mid!,
+        views: message.views!
+      });
     }
 
     return toDispatch;
   };
 
-  private batchUpdateReactions = (batch: Map<string, MessageReactions>) => {
+  private batchUpdateReactions = (batch: Map<string, MessageReactions | undefined>) => {
     const toDispatch: BroadcastEvents['messages_reactions'] = [];
 
     const map = this.getMessagesFromMap(batch);
@@ -15445,7 +16072,7 @@ export class AppMessagesManager extends AppManager {
   }
 
   private readMetricsPending: Map<PeerId, Omit<InputMessageReadMetric.inputMessageReadMetric, '_'>[]> = new Map();
-  private readMetricsFlushTimeout: number;
+  private readMetricsFlushTimeout: number | undefined;
 
   public reportReadMetrics(peerId: PeerId, metric: Omit<InputMessageReadMetric.inputMessageReadMetric, '_'>) {
     if(
@@ -15510,13 +16137,13 @@ export class AppMessagesManager extends AppManager {
           }
 
           const promise = midsMap.get(mid);
-          promise.resolve(factCheck);
+          promise?.resolve(factCheck);
           midsMap.delete(mid);
         });
       } catch(err) {
         mids.forEach((mid) => {
           const promise = midsMap.get(mid);
-          promise.reject(err);
+          promise?.reject(err);
           midsMap.delete(mid);
         });
       }
@@ -15533,7 +16160,7 @@ export class AppMessagesManager extends AppManager {
     }
 
     const message = this.getMessageByPeer(peerId, mid);
-    if(!canMessageHaveFactCheck(message)) {
+    if(!message || !canMessageHaveFactCheck(message)) {
       return false;
     }
 
@@ -15595,7 +16222,9 @@ export class AppMessagesManager extends AppManager {
       }
 
       const sponsoredMessage = sponsoredMessages.messages.shift();
-      sponsoredMessages.messages.push(sponsoredMessage);
+      if(sponsoredMessage) {
+        sponsoredMessages.messages.push(sponsoredMessage);
+      }
 
       return this.saveSponsoredMessages(sponsoredMessages);
     });
@@ -15620,7 +16249,7 @@ export class AppMessagesManager extends AppManager {
     return sponsoredMessages;
   }
 
-  public isSponsoredHidden() {
+  private isSponsoredHidden() {
     if(!this.rootScope.premium) {
       return false;
     }
@@ -15795,8 +16424,23 @@ export class AppMessagesManager extends AppManager {
     return true;
   }
 
-  public confirmRepayRequest(requestId: number, confirmedPaymentResult: ConfirmedPaymentResult) {
+  public confirmRepayRequest(requestId: number, confirmedPaymentResult: ConfirmedPaymentResult | undefined) {
     return this.repayRequestHandler.confirmRepayRequest(requestId, confirmedPaymentResult);
+  }
+
+  private getRefusedTogether(repayRequestId: number) {
+    return Object.values(this.pendingByRandomId).filter(({storage, tempId}) => {
+      const message = this.getMessageFromStorage(storage, tempId);
+      return message?._ === 'message' && message.repayRequest?.id === repayRequestId;
+    });
+  }
+
+  /** Messages cleared with the history are gone from the screen, though they still wait here */
+  private cancelRepayRequestsOfPeer(peerId: PeerId) {
+    Object.values(this.pendingByRandomId).forEach((pending) => {
+      const message = pending.peerId === peerId ? this.getMessageFromStorage(pending.storage, pending.tempId) : undefined;
+      if(message?._ === 'message' && message.repayRequest) this.cancelRepayRequest(message.repayRequest.id);
+    });
   }
 
   public cancelRepayRequest(requestId: number) {
@@ -16247,7 +16891,7 @@ export class AppMessagesManager extends AppManager {
       return;
     }
 
-    const peerId = message.peerId;
+    const peerId = message.peerId!;
     const isForum = peerId.isAnyChat() && this.appChatsManager.isForum(peerId.toChatId());
     const isBotforum = this.appPeersManager.isBotforum(peerId);
     const isForumTopicReply = message.reply_to?._ === 'messageReplyHeader' &&
@@ -16265,18 +16909,18 @@ export class AppMessagesManager extends AppManager {
       !replyTo.pFlags.reply_to_ephemeral ?
       replyTo.reply_to_msg_id :
       undefined;
-    const kind = message.rich_message ? 'rich' : 'text';
-    const content: StreamedMessageDraftContent = kind === 'rich' ? {
-      kind,
+    const content: StreamedMessageDraftContent = message.rich_message ? {
+      kind: 'rich',
       richMessage: message.rich_message
     } : {
-      kind,
+      kind: 'text',
       text: {
         _: 'textWithEntities',
         text: message.message || '',
         entities: message.entities || []
       }
     };
+    const kind = content.kind;
     const authorId = message.fromId || peerId;
     const matchText = getStreamedMessageContentMatchText(content);
     const scopes = [threadId || 0];
@@ -16337,7 +16981,7 @@ export class AppMessagesManager extends AppManager {
 
   private setStreamedMessageDraftTtl = (appConfig: MTAppConfig) => {
     const seconds = appConfig?.message_typing_draft_ttl;
-    this.streamedMessageDraftTtl = Number.isFinite(seconds) && seconds > 0 ?
+    this.streamedMessageDraftTtl = seconds !== undefined && Number.isFinite(seconds) && seconds > 0 ?
       seconds * 1000 :
       STREAMED_MESSAGE_DRAFT_TTL;
   };
@@ -16381,10 +17025,14 @@ export class AppMessagesManager extends AppManager {
   }
 
   public saveLogsMessage(peerId: PeerId, message: MyMessage) {
-    // * a copy the admin log shows is of no album (tdesktop drops grouped_id too): the album kept by its id would take the copy for the message
-    delete (message as Message.message)?.grouped_id;
-    this.saveMessages([message], {storage: this.getLogsMessagesStorage(peerId)});
+    this.saveMessageApart(message, this.getLogsMessagesStorage(peerId));
     return message;
+  }
+
+  /** A copy shown outside the history (the admin log's, a channel hint's preview) is of no album (tdesktop drops grouped_id too): the album kept by its id would take the copy for the message */
+  private saveMessageApart(message: Message | MyMessage, storage: MessagesStorage) {
+    delete (message as Message.message)?.grouped_id;
+    this.saveMessages([message], {storage});
   }
 }
 
@@ -16392,7 +17040,7 @@ class Batcher<Key, Id, Result> {
   private batchMap: Map<Key, Map<Id, CancellablePromise<Result>>>;
   private delay: number;
   private debounce: boolean;
-  private timeoutId: number;
+  private timeoutId: number | undefined;
   private processing: boolean;
   private _processBatch: (batch: Batcher<Key, Id, Result>['batchMap']) => Promise<any>;
 

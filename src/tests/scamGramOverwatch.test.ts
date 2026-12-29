@@ -1,5 +1,6 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {getAccountSession, setCurrentAccount} from '@lib/accounts/getCurrentAccount';
+import {endAccountSession, getAccountSession, setCurrentAccount} from '@lib/accounts/getCurrentAccount';
 import {getOverwatchSettings, resetOverwatchSeen, setOverwatchEnabled, startOverwatch} from '@lib/scamGram/overwatch';
 import type {OverwatchEvent} from '@lib/scamGram/overwatchEvents';
 import {emptyOverwatch, nextOverwatchState, type OverwatchAction, type OverwatchState} from '@lib/scamGram/overwatchState';
@@ -38,7 +39,7 @@ vi.mock('@components/scamGram/overwatchReply', () => ({addressOverwatchAlert: co
 
 const sendEvent = (mid: number, peerId = -10, userId = 22, kind: OverwatchEvent['kind'] = 'message') =>
   events.forEach((listener) => listener({date: Math.floor(Date.now() / 1000), mid, peerId, userId, kind}));
-const view = () => panel.show.mock.lastCall;
+const view = () => panel.show.mock.lastCall!;
 const pending = (account = 1) => accounts.get(account)?.pending.map(({mid}) => mid);
 let stop: () => void;
 
@@ -81,7 +82,7 @@ describe('Overwatch alert lifecycle', () => {
     view()[4]();
     await vi.waitFor(() => expect(pending()).toEqual([]));
     expect(compose).toHaveBeenCalledTimes(2);
-    expect(compose.mock.lastCall[0]).toMatchObject({peerId: -20, mid: 4, topicId: 200});
+    expect(compose.mock.lastCall?.[0]).toMatchObject({peerId: -20, mid: 4, topicId: 200});
     sendEvent(5);
     sendEvent(6, -20);
     expect(pending()).toEqual([]);
@@ -108,10 +109,25 @@ describe('Overwatch alert lifecycle', () => {
     expect(pending()).toEqual([8, 10]);
   });
 
+  it('hides alerts and stops listening while locked, then restores the pending alert on unlock', async() => {
+    sendEvent(10);
+    await vi.waitFor(() => expect(view()?.[0].mid).toBe(10));
+    endAccountSession();
+    root.dispatchEvent(new Event('account_switched'));
+    expect(panel.destroy).toHaveBeenCalledOnce();
+    expect(events.size).toBe(0);
+    expect(getOverwatchSettings()).toBeUndefined();
+    panel.show.mockClear();
+    setCurrentAccount(1);
+    root.dispatchEvent(new Event('account_switched'));
+    await vi.waitFor(() => expect(view()?.[0].mid).toBe(10));
+    expect(events.size).toBe(1);
+  });
+
   it('discards an interrupted action on account switch, even when the composer later reports success', async() => {
     sendEvent(11);
     await vi.waitFor(() => expect(view()?.[0].mid).toBe(11));
-    let completeDraft: (result: 'ready') => void;
+    let completeDraft!: (result: 'ready') => void;
     compose.mockImplementationOnce(() => new Promise((resolve) => { completeDraft = resolve; }));
     const [, , , , address, dismiss] = view();
     address();

@@ -9,14 +9,13 @@ import {doubleRaf} from '@helpers/schedulers';
 import callbackify from '@helpers/callbackify';
 import {
   fitFloatingMenuToWindow,
+  getMenuMountTarget,
   FloatingMenuDirection,
   MenuPositionPadding,
   positionFloatingMenu,
   positionMenuTrigger
 } from '@helpers/positionMenu';
-import {getOverlayRoot} from '@helpers/appWindow';
-import {getFullScreenElement} from '@helpers/dom/fullScreen';
-import I18n from '@lib/langPack';
+import {_i18n} from '@lib/langPack';
 import IS_TOUCH_SUPPORTED from '@environment/touchSupport';
 import ensureButtonSemantics from '@helpers/dom/ensureButtonSemantics';
 import Modes from '@config/modes';
@@ -144,7 +143,7 @@ export default function ButtonMenuToggle({
 
   const button = container ?? ButtonIcon(noIcon ? undefined : icon, resolvedButtonOptions);
   if(container && buttonOptions?.ariaLabel) {
-    button.setAttribute('aria-label', I18n.format(buttonOptions.ariaLabel, true));
+    _i18n(button, buttonOptions.ariaLabel, undefined, 'aria-label');
   }
 
   const autoPosition = !appendTo;
@@ -159,9 +158,10 @@ export default function ButtonMenuToggle({
 
   const canDeleteTextElementsOnClose = buttons.filter((button) => !button.textElement);
   const previousButtons = buttons.slice();
+  const ownLabelsCount = canDeleteTextElementsOnClose.length, ownButtonsCount = previousButtons.length;
   const ownElements = new Map(buttons.filter((button) => button.element).map((button) => [button, button.element]));
 
-  let element: HTMLElement, closeTimeout: number, tempId = 0, shownButtons: ButtonMenuItemOptionsVerifiable[];
+  let element: HTMLElement | undefined, closeTimeout: number | undefined, tempId = 0, shownButtons: ButtonMenuItemOptionsVerifiable[] | undefined;
 
   const finishClose = () => {
     clearCloseTimeout();
@@ -173,7 +173,14 @@ export default function ButtonMenuToggle({
     });
     // Rebuild generated labels on the next open so they pick up the current language.
     canDeleteTextElementsOnClose.forEach((button) => delete button.textElement);
-    element.remove();
+    // the items made for this opening alone (the accounts in the main menu) are not kept
+    canDeleteTextElementsOnClose.length = ownLabelsCount;
+    previousButtons.length = ownButtonsCount;
+    shownButtons = undefined;
+    element?.remove();
+    // the pieces the next opening takes again (separators, icons, a badge) would keep the whole menu they were in
+    element?.replaceChildren();
+    element = undefined;
   };
 
   ButtonMenuToggleHandler({
@@ -186,8 +193,9 @@ export default function ButtonMenuToggle({
       const filteredButtons = await filterButtonMenuItems(buttons);
       if(_tempId !== tempId) return;
       if(closeTimeout) {
-        const sameButtons = filteredButtons.length === shownButtons.length &&
-          filteredButtons.every((button, idx) => button === shownButtons[idx]);
+        const prevShown = shownButtons;
+        const sameButtons = !!prevShown && filteredButtons.length === prevShown.length &&
+          filteredButtons.every((button, idx) => button === prevShown[idx]);
         if(sameButtons && element?.isConnected) {
           clearCloseTimeout();
           return element;
@@ -219,10 +227,7 @@ export default function ButtonMenuToggle({
       await onOpen?.(e, _element);
       if(_tempId !== tempId) return;
 
-      // Mount lazily: in the active window's body (Document PiP), or inside the fullscreen element when the trigger lives there - the browser paints only the fullscreen subtree
-      const fullScreenElement = getFullScreenElement();
-      const mountTarget = appendTo ??
-        (fullScreenElement?.contains(button) ? fullScreenElement : getOverlayRoot());
+      const mountTarget = appendTo ?? getMenuMountTarget(button);
       mountTarget.append(_element);
       if(autoPosition) {
         if(floatingDirection) {

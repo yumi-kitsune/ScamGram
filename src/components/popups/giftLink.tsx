@@ -10,7 +10,7 @@ import {ChatSetPeerOptions} from '@lib/appImManager';
 import rootScope from '@lib/rootScope';
 import PeerTitle from '@components/peerTitle';
 import shareUrlToPeers from '@components/popups/shareUrl';
-import {simulateClickEvent} from '@helpers/dom/clickEvent';
+import simulateEvent from '@helpers/dom/dispatchEvent';
 import toggleDisability from '@helpers/dom/toggleDisability';
 import {toastNew} from '@components/toast';
 import toastError from '@components/toastError';
@@ -24,6 +24,7 @@ import MediaHeader from '@components/mediaHeader';
 import ListenerSetter from '@helpers/listenerSetter';
 import {getMiddleware} from '@helpers/middleware';
 import {hotReloadGuard} from '@lib/solidjs/hotReloadGuardProvider';
+import {NULL_PEER_ID} from '@appManagers/constants';
 import {bindManagersToSession} from '@lib/accounts/bindManagersToAccount';
 import {getManagersSession, isSessionLeaving} from '@lib/accounts/getCurrentAccount';
 
@@ -48,7 +49,7 @@ export async function applyGiftCode(slug: string, button: HTMLElement, hide: () 
   } catch(err) {
     if((err as ApiError).type?.includes('PREMIUM_SUB_ACTIVE_UNTIL_')) {
       hide();
-      const timestamp = +(err as ApiError).type.split('_').pop();
+      const timestamp = +((err as ApiError).type.split('_').pop() || 0);
       const button: Parameters<typeof confirmationPopup>[0]['button'] = {
         langKey: 'OK',
         isCancel: true
@@ -59,7 +60,9 @@ export async function applyGiftCode(slug: string, button: HTMLElement, hide: () 
         descriptionLangArgs: [
           formatFullSentTime(timestamp),
           anchorCallback(() => {
-            simulateClickEvent(button.element);
+            if(button.element) {
+              simulateEvent(button.element, 'click');
+            }
             hide();
             shareGiftLink('https://t.me/giftcode/' + slug);
           })
@@ -131,9 +134,9 @@ export default async function showGiftLinkPopup(
       listenerSetter,
       url,
       noRightButton: !url,
-      onClick: !url && (() => {
+      onClick: !url ? () => {
         toastNew({langPackKey: 'BoostingOnlyRecipientCode'});
-      })
+      } : undefined
     });
 
     if(dotsCanvas) {
@@ -154,17 +157,17 @@ export default async function showGiftLinkPopup(
 
     const isGiveaway = giftCode.pFlags.via_giveaway;
 
-    const fromPeerId = getPeerId(giftCode.from_id);
+    const fromPeerId = giftCode.from_id ? getPeerId(giftCode.from_id) : NULL_PEER_ID;
     const toPeerId = giftCode.to_id && getPeerId(giftCode.to_id);
 
-    const giveawayAnchor = (giftCode.giveaway_msg_id || isGiveaway) && anchorCallback(() => {
+    const giveawayAnchor = (giftCode.giveaway_msg_id || isGiveaway) ? anchorCallback(() => {
       hideWithCallback(() => {
         hotReloadGuard.appImManager.setInnerPeer({
           peerId: fromPeerId,
           lastMsgId: giftCode.giveaway_msg_id
         });
       });
-    });
+    }) : undefined;
     giveawayAnchor?.append(i18n('BoostingIncompleteGiveaway'));
 
     const reasonValue = toPeerId ? (
@@ -209,7 +212,7 @@ export default async function showGiftLinkPopup(
         <Table class="popup-gift-link-table" boldKey content={content} />
         {(!isInChat || !isUsed) && (
           <div class="popup-gift-link-share">
-            {isUsed ?
+            {giftCode.used_date ?
               i18n('BoostingUsedLinkDate', [formatFullSentTime(giftCode.used_date, undefined, true)]) :
               isInChat && !giftCode.slug ?
                 i18n('BoostingLinkNotActivated') :

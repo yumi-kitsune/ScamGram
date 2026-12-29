@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 const callMocks = vi.hoisted(() => ({
@@ -25,6 +26,8 @@ const callMocks = vi.hoisted(() => ({
 vi.mock('@lib/calls/helpers/createMainStreamManager', () => ({
   default: callMocks.createMainStreamManager
 }));
+
+vi.mock('@components/toast', () => ({toastNew: vi.fn()}));
 
 vi.mock('@environment/userAgent', async(importOriginal) => {
   const actual = await importOriginal<typeof import('@environment/userAgent')>();
@@ -73,8 +76,8 @@ vi.mock('@lib/calls/groupCallInstance', () => {
     }
 
     public managers: any;
-    public accountNumber: number;
-    public myId: PeerId;
+    public accountNumber?: number;
+    public myId?: PeerId;
 
     public get participants() {
       return this.managers.appGroupCallsManager.getCachedParticipants(this.id);
@@ -141,6 +144,7 @@ vi.mock('@lib/calls/groupCallInstance', () => {
 });
 
 import {GroupCallsController} from '@lib/calls/groupCallsController';
+import {toastNew} from '@components/toast';
 import rootScope from '@lib/rootScope';
 import GROUP_CALL_STATE from '@lib/calls/groupCallState';
 import type {InputGroupCall} from '@layer';
@@ -190,7 +194,7 @@ function makeController() {
     error: vi.fn(),
     info: vi.fn(),
     debug: vi.fn(),
-    bindPrefix: () => vi.fn()
+    bindPrefix: () => Object.assign(vi.fn(), {error: vi.fn()})
   });
   const managers = {
     appGroupCallsManager,
@@ -408,6 +412,31 @@ describe('GroupCallsController conference transactions', () => {
     );
   });
 
+  it('tells the participants when a recording starts and stops, and nothing on other updates', () => {
+    const {controller} = makeController();
+    let groupCallUpdate: ((groupCall: any) => void) | undefined;
+    vi.spyOn(rootScope, 'addEventListener').mockImplementation(((event: string, listener: any) => {
+      if(event === 'group_call_update') groupCallUpdate = listener;
+    }) as any);
+    controller.construct((controller as any).managers);
+    const call = {_: 'groupCall', id: 'recorded', pFlags: {}};
+    (controller as any).currentGroupCall = {id: 'recorded', groupCall: call};
+    vi.mocked(toastNew).mockClear();
+
+    groupCallUpdate!({...call, participants_count: 2});
+    expect(toastNew).not.toHaveBeenCalled();
+    groupCallUpdate!({...call, record_start_date: 5});
+    groupCallUpdate!({...call, record_start_date: 5, participants_count: 3});
+    groupCallUpdate!(call);
+    groupCallUpdate!({...call, record_start_date: 9, pFlags: {record_video_active: true}});
+
+    expect(vi.mocked(toastNew).mock.calls).toEqual([
+      [{langPackKey: 'VoiceChat.Recording.Started'}],
+      [{langPackKey: 'VoiceChat.Recording.Stopped'}],
+      [{langPackKey: 'VoiceChat.Recording.StartedVideo'}]
+    ]);
+  });
+
   it('rolls the complete stack back and preserves the original join error', async() => {
     const {audioAsset, controller} = makeController();
     const streamManager = {inputError: undefined as Error | undefined, stop: vi.fn()};
@@ -534,12 +563,12 @@ describe('GroupCallsController conference transactions', () => {
   it('stops an abandoned start\'s capture at once, and rolls the rest back when the start comes to its next step', async() => {
     const {appGroupCallsManager, controller} = makeController();
     const streamManager = {inputError: undefined as Error | undefined, stop: vi.fn()};
-    let initDone: () => void;
+    let initDone!: () => void;
     const worker = {
       init: vi.fn(() => new Promise<void>((resolve) => initDone = resolve)),
       terminate: vi.fn(async() => {})
     };
-    let negotiated: () => void;
+    let negotiated!: () => void;
     callMocks.createMainStreamManager.mockResolvedValue(streamManager);
     callMocks.joinAccepted = true;
     callMocks.acceptedCallInput = INPUT;
@@ -587,7 +616,7 @@ describe('GroupCallsController conference transactions', () => {
       createZeroBlock: vi.fn(async() => new Uint8Array([1])),
       terminate: vi.fn(async() => {})
     };
-    let cryptoDone: () => void;
+    let cryptoDone!: () => void;
     vi.spyOn(controller as any, 'createConferenceCrypto').mockImplementation(() => new Promise((resolve) => {
       cryptoDone = () => resolve({publicKey: new Uint8Array(32), selfParticipant: {}, worker});
     }));
@@ -1286,7 +1315,7 @@ describe('GroupCallsController conference transactions', () => {
         if(instance.conferenceRejoinMedia) order.push('closed');
         instance.conferenceRejoinMedia = undefined;
       });
-      controller.addEventListener('instance', (published: any, isRecovery: boolean) => {
+      controller.addEventListener('instance', (published: any, isRecovery?: boolean) => {
         order.push(published === instance ? 'same' : `published${isRecovery ? ' as recovery' : ''}`);
       });
 

@@ -1,23 +1,31 @@
-import Modes from '@config/modes';
-import I18n, {_i18n} from '@lib/langPack';
-import {SCAM_TRACKING_USERNAME} from '@lib/scamGram/index';
+import {_i18n, LangPackKey} from '@lib/langPack';
 
-export default function generateFakeIcon(flags: {scam?: boolean, fake?: boolean}, topicId?: number) {
-  if(!topicId && !flags?.scam && !flags?.fake) return;
+export function generateWarningBadge(langKey: Extract<LangPackKey, 'ScamMessage' | 'FakeMessage' | 'SpamBadge'>) {
+  const span = document.createElement('span');
+  span.classList.add('badge-fake');
+  _i18n(span, langKey);
+  return span;
+}
 
-  const badge = document.createElement(topicId ? 'a' : 'span');
-  badge.classList.add('badge-fake');
-  _i18n(badge, topicId || flags.scam ? 'ScamMessage' : 'FakeMessage');
-  if(topicId) {
-    const link = badge as HTMLAnchorElement;
-    link.href = `#@${SCAM_TRACKING_USERNAME}?thread=${topicId}`;
-    link.title = I18n.format('ScamGram.OpenListing', true);
-    link.setAttribute('aria-label', link.title);
-    link.dataset.dialogListAction = '';
-    if(!Modes.a11y) link.tabIndex = -1;
-    // The chat list acts on mousedown, the bubble and profile on click. Let only the link act.
-    link.addEventListener('mousedown', (event) => event.stopPropagation());
-    link.addEventListener('click', (event) => event.stopPropagation());
+/** Puts `badge` after what `container` holds, or takes it away; returns the badge shown, if any */
+export function toggleWarningBadge(
+  container: HTMLElement,
+  badge: HTMLElement | undefined,
+  marked: boolean,
+  langKey: Parameters<typeof generateWarningBadge>[0]
+) {
+  if(!!badge === marked) {
+    return badge;
   }
-  return badge;
+
+  if(marked) {
+    container.append(badge = generateWarningBadge(langKey));
+    return badge;
+  }
+
+  badge?.remove();
+}
+
+export default function generateFakeIcon(isScam?: boolean) {
+  return generateWarningBadge(isScam ? 'ScamMessage' : 'FakeMessage');
 }

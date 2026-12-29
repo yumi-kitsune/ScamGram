@@ -46,10 +46,10 @@ export class SingleInstance extends EventListenerBase<{
   private started: boolean;
   private masterInstance: boolean;
   private deactivateTimeout: number;
-  private deactivated: InstanceDeactivateReason;
+  private deactivated: InstanceDeactivateReason | undefined;
   private log = logger('INSTANCE');
   private interclientBroadcastChannel: BroadcastChannel;
-  private releaseLock: () => void;
+  private releaseLock: (() => void) | undefined;
 
   constructor() {
     super(false);
@@ -100,6 +100,7 @@ export class SingleInstance extends EventListenerBase<{
   };
 
   private onOtherClient = () => {
+    if(apiManagerProxy.isLockedInPlace()) return;
     this.deactivateInstance('otherClient');
     rootScope.managers.all.networkerFactory.stopAll();
     this.log.warn('deactivated our client');
@@ -126,6 +127,11 @@ export class SingleInstance extends EventListenerBase<{
     );
   }
 
+  private letLockGo() {
+    this.releaseLock?.();
+    this.releaseLock = undefined;
+  }
+
   private clearInstance = () => {
     if(this.masterInstance && !this.deactivated) {
       this.log.warn('clear master instance');
@@ -145,6 +151,18 @@ export class SingleInstance extends EventListenerBase<{
     this.checkInstance();
   }
 
+  /** Locked in its page the tab is out of this, as one that has started locked: no other tab gives way to it */
+  public onLock() {
+    this.clearDeactivateTimeout();
+    this.letLockGo();
+  }
+
+  /** It comes forward now, as at a start */
+  public onUnlock() {
+    this.holdLock();
+    this.sendClientInterclient();
+  }
+
   private deactivateInstance(reason: InstanceDeactivateReason) {
     if(this.masterInstance || this.deactivated) {
       return;
@@ -153,8 +171,7 @@ export class SingleInstance extends EventListenerBase<{
     this.log.warn('deactivate', reason);
     this.clearDeactivateTimeout();
     this.deactivated = reason;
-    this.releaseLock?.();
-    this.releaseLock = undefined;
+    this.letLockGo();
 
     this.dispatchEvent('deactivated', reason);
   }
@@ -167,7 +184,7 @@ export class SingleInstance extends EventListenerBase<{
   }
 
   private checkInstance = async(idle = idleController.isIdle) => {
-    if(this.deactivated) {
+    if(this.deactivated || apiManagerProxy.isLockedInPlace()) {
       return;
     }
 
@@ -212,7 +229,7 @@ export class SingleInstance extends EventListenerBase<{
 
     let isAnotherAlive: boolean;
     if(locks) {
-      const held = new Set((await locks.query()).held.map((lock) => lock.name));
+      const held = new Set((await locks.query()).held?.map((lock) => lock.name));
       if(this.deactivated) {
         return;
       }

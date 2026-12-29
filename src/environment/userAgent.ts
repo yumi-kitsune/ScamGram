@@ -1,12 +1,15 @@
 import ctx from '@environment/ctx';
 
 export const USER_AGENT = navigator ? navigator.userAgent : null;
-export const IS_APPLE = navigator.userAgent.search(/OS X|iPhone|iPad|iOS/i) !== -1;
+// case-sensitive: ChromeOS calls itself 'CrOS x86_64', which /OS X/i takes for a Mac
+export const IS_APPLE = /OS X|iPhone|iPad|iOS/.test(navigator.userAgent);
+export const IS_CHROMEOS = /\bCrOS\b/.test(navigator.userAgent);
 export const IS_ANDROID = navigator.userAgent.toLowerCase().indexOf('android') !== -1;
 export const IS_CHROMIUM = /Chrome/.test(navigator.userAgent) && /Google Inc/.test(navigator.vendor);
 export const CHROMIUM_VERSION = (() => {
   try {
-    return +navigator.userAgent.match(/Chrom(?:e|ium)\/(.+?)(?:\s|\.)/)[1];
+    const match = navigator.userAgent.match(/Chrom(?:e|ium)\/(.+?)(?:\s|\.)/);
+    return match ? +match[1] : undefined;
   } catch(err) {
   }
 })();

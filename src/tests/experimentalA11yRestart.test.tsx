@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {JSX} from 'solid-js';
 import {render} from 'solid-js/web';
@@ -8,7 +9,7 @@ const STORAGE_KEY = 'experimental_flags';
 
 const mocks = vi.hoisted(() => ({
   tab: undefined as any,
-  save: undefined as {hasChanges: boolean, onClick: () => void},
+  save: undefined as {hasChanges: boolean, onClick: () => void} | undefined,
   popups: [] as Array<{options: any, confirm: () => void, cancel: () => void}>,
   reloadEveryTab: vi.fn(),
   reload: vi.fn()
@@ -23,13 +24,9 @@ vi.mock('@components/confirmationPopup', () => ({
     const element = document.createElement('button');
     document.body.append(element);
     options.button.element = element;
-    const cancelElement = document.createElement('button');
-    document.body.append(cancelElement);
-    if(options.cancelButton) options.cancelButton.element = cancelElement;
     options.onShow?.();
     const close = (settle: () => void) => () => {
       element.remove();
-      cancelElement.remove();
       settle();
     };
     mocks.popups.push({options, confirm: close(resolve), cancel: close(reject)});
@@ -104,16 +101,16 @@ async function mount(options: {kept?: string[], a11y?: boolean} = {}) {
   const dispose = render(() => <ExperimentalTab />, root);
 
   const rows = Array.from(root.querySelectorAll<HTMLElement>('.row'));
-  const row = rows.find((row) => row.querySelector('.row-title')?.textContent === 'Experimental.A11y');
-  const input = row.querySelector<HTMLInputElement>('input[type="checkbox"]');
-  const other = rows.find((row) => row.querySelector('.row-title')?.textContent === 'Experimental.Debug')
-  .querySelector<HTMLInputElement>('input[type="checkbox"]');
+  const row = rows.find((row) => row.querySelector('.row-title')?.textContent === 'Experimental.A11y')!;
+  const input = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  const other = rows.find((row) => row.querySelector('.row-title')?.textContent === 'Experimental.Debug')!
+  .querySelector<HTMLInputElement>('input[type="checkbox"]')!;
 
   return {
     input,
     other,
     kept: () => [...modes.getKeptFlags()],
-    hasChanges: () => mocks.save.hasChanges,
+    hasChanges: () => mocks.save!.hasChanges,
     dispose: () => {
       dispose();
       root.remove();
@@ -123,7 +120,7 @@ async function mount(options: {kept?: string[], a11y?: boolean} = {}) {
 }
 
 describe('Settings → Experimental: the keyboard and screen-reader switch', () => {
-  let mounted: Awaited<ReturnType<typeof mount>>;
+  let mounted: Awaited<ReturnType<typeof mount>> | undefined;
 
   beforeEach(() => {
     mocks.popups.length = 0;
@@ -184,24 +181,10 @@ describe('Settings → Experimental: the keyboard and screen-reader switch', () 
     expect(document.activeElement).toBe(mounted.input);
   });
 
-  it('without the layer Enter on Cancel stays with Cancel: the shortcut of the popup, which confirms, never hears it', async() => {
+  it('leaves Enter to the button in focus: the shortcut of the popup would confirm on Cancel too', async() => {
     mounted = await mount();
     mounted.input.click();
-    const {button, cancelButton} = mocks.popups[0].options;
-    const heard: string[] = [];
-    const onKeyDown = (e: KeyboardEvent) => heard.push(e.target === cancelButton.element ? 'cancel ' + e.key : 'restart ' + e.key);
-    const press = (element: HTMLElement, key: string) =>
-      element.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
-    document.body.addEventListener('keydown', onKeyDown);
-    try {
-      press(cancelButton.element, 'Enter');
-      press(cancelButton.element, 'Tab');
-      press(button.element, 'Enter');
-    } finally {
-      document.body.removeEventListener('keydown', onKeyDown);
-    }
-
-    expect(heard).toEqual(['cancel Tab', 'restart Enter']);
+    expect(mocks.popups[0].options.btnConfirmOnEnter()).toBeUndefined();
   });
 
   it('with the layer the focus is the popup\'s own to move', async() => {

@@ -15,6 +15,7 @@ export function watchScamContacts(managers: Managers) {
   async function handle(peerId: PeerId, message?: Message.message) {
     const state = await appStateManager.getState();
     const date = state.scamGramFirstContacts?.[peerId]?.date ?? message?.date;
+    if(date === undefined) return;
     const enabled = () => state.scamGramAutoReportSince > 0 && date >= state.scamGramAutoReportSince;
     if(!appPeersManager.peerId || !enabled()) return;
     await loadScamIndex();

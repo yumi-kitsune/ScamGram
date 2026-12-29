@@ -12,7 +12,7 @@ export class IdleController extends EventListenerBase<{
   private _isIdle: boolean;
 
   private focusPromise: Promise<void>;
-  private focusResolve: () => void;
+  private focusResolve?: () => void;
 
   private holds = 0;
   private heldPromise: Promise<void>;
@@ -101,6 +101,15 @@ export class IdleController extends EventListenerBase<{
     }
 
     return this.focusPromise.then(() => this.holds ? this.getFocusPromise() : undefined);
+  }
+
+  /** Whoever waits for the focus is let go, having ended by then: the client is locked, and the focus may be long in coming */
+  public dropFocusWaits() {
+    const resolve = this.focusResolve;
+    if(!resolve) return;
+    this.focusResolve = undefined;
+    resolve();
+    this.waitForFocus();
   }
 
   /**

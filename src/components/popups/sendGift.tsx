@@ -1,5 +1,5 @@
 import bigInt from 'big-integer';
-import PopupElement, {createPopup} from '@components/popups/indexTsx';
+import PopupElement, {createPopup, usePopupContext} from '@components/popups/indexTsx';
 import {Birthday, Chat, InputInvoice, Message, StarGift, StarGiftAttribute, StarGiftAttributeId, TextWithEntities, User} from '@layer';
 import {MyPremiumGiftOption, MyStarGift} from '@appManagers/appGiftsManager';
 import {STARS_CURRENCY} from '@appManagers/constants';
@@ -32,7 +32,7 @@ import wrapRichText from '@lib/richTextProcessor/wrapRichText';
 import {render} from 'solid-js/web';
 import {ButtonIconTsx} from '@components/buttonIconTsx';
 import numberThousandSplitter, {numberThousandSplitterForStars} from '@helpers/number/numberThousandSplitter';
-import {createPaymentPopup} from '@components/popups/payment';
+import {createPaymentPopup, type PopupPaymentOptions} from '@components/popups/payment';
 import {TransitionSliderTsx} from '@components/transitionTsx';
 import maybe2x from '@helpers/maybe2x';
 import {I18nTsx} from '@helpers/solid/i18n';
@@ -200,7 +200,7 @@ function GiftOptionsPage(props: {
     if(category$ === 'All') return props.giftOptions;
     if(category$ === 'Collectibles') {
       return props.giftOptions.filter((it) =>
-        ((it.raw as StarGift.starGift).availability_remains > 0 && (it.raw as StarGift.starGift).upgrade_stars !== undefined) ||
+        (((it.raw as StarGift.starGift).availability_remains ?? 0) > 0 && (it.raw as StarGift.starGift).upgrade_stars !== undefined) ||
         it.isResale
       );
     }
@@ -233,7 +233,7 @@ function GiftOptionsPage(props: {
       return
     }
 
-    if(gift.locked_until_date > getServerTime()) {
+    if(gift.locked_until_date && gift.locked_until_date > getServerTime()) {
       const result = await rootScope.managers.appGiftsManager.checkCanSendGift(gift.id)
 
       if(result._ === 'payments.checkCanSendGiftResultFail') {
@@ -398,12 +398,14 @@ function ResaleOptionsPage(props: {
     }
   }
 
-  let offset = '';
+  let offset: string | undefined = '';
   let attributesHash: Long = 0;
   let tempId = 0;
   const countersMap = new Map<string, number>();
 
-  function getCounterKey(attribute: StarGiftAttributeId | StarGiftAttribute) {
+  function getCounterKey(
+    attribute: StarGiftAttributeId | Exclude<StarGiftAttribute, StarGiftAttribute.starGiftAttributeOriginalDetails>
+  ): string {
     switch(attribute._) {
       case 'starGiftAttributeModel':
       case 'starGiftAttributePattern':
@@ -462,7 +464,7 @@ function ResaleOptionsPage(props: {
       setModelOptions(res.attributes.models.filter(it => countersMap.get(getCounterKey(it)) ?? 0 > 0));
       setPatternOptions(res.attributes.patterns.filter(it => countersMap.get(getCounterKey(it)) ?? 0 > 0));
       setBackdropOptions(res.attributes.backdrops.filter(it => countersMap.get(getCounterKey(it)) ?? 0 > 0));
-      attributesHash = res.attributesHash;
+      attributesHash = res.attributesHash ?? 0;
     }
 
     setItems((prev) => [...prev, ...res.items]);
@@ -520,6 +522,10 @@ function ResaleOptionsPage(props: {
   };
 
   let container!: HTMLDivElement
+  const formattedTotal = () => {
+    const count = total();
+    return count !== null ? numberThousandSplitter(count) : '...';
+  };
 
   return (
     <div class={styles.secondPageContainer}>
@@ -535,7 +541,7 @@ function ResaleOptionsPage(props: {
             <I18nTsx
               class={styles.resaleSubtitle}
               key="StarGiftResaleSubtitle"
-              args={[total() !== null ? numberThousandSplitter(total()) : '...']}
+              args={[formattedTotal()]}
             />
           </div>
         </div>
@@ -588,10 +594,10 @@ function ResaleOptionsPage(props: {
               deselectAllOnFirstSelect
               needStickerRenderer
               renderOption={(props) => {
-                let stickerRef: HTMLDivElement;
+                let stickerRef!: HTMLDivElement;
                 onMount(() => {
-                  props.stickerRenderer.renderSticker(props.option.document as any, stickerRef);
-                  props.stickerRenderer.observeAnimated(stickerRef);
+                  props.stickerRenderer?.renderSticker(props.option.document as any, stickerRef);
+                  props.stickerRenderer?.observeAnimated(stickerRef);
                 })
                 return (
                   <>
@@ -689,10 +695,10 @@ function ResaleOptionsPage(props: {
               needStickerRenderer
               stickerOptions={{textColor: 'primary-text-color'}}
               renderOption={(props) => {
-                let stickerRef: HTMLDivElement;
+                let stickerRef!: HTMLDivElement;
                 onMount(() => {
-                  props.stickerRenderer.renderSticker(props.option.document as any, stickerRef);
-                  props.stickerRenderer.observeAnimated(stickerRef);
+                  props.stickerRenderer?.renderSticker(props.option.document as any, stickerRef);
+                  props.stickerRenderer?.observeAnimated(stickerRef);
                 })
                 return (
                   <>
@@ -786,19 +792,21 @@ function StarGiftLimitedProgress(props: {
   gift: StarGift.starGift
 }) {
   // NB: deliberately not reactive, gift won't change
-  const left = i18n('StarGiftLimitedLeft', [props.gift.availability_remains]);
+  const remains = props.gift.availability_remains ?? 0;
+  const total = props.gift.availability_total ?? 0;
+  const left = i18n('StarGiftLimitedLeft', [remains]);
 
-  const progress = 100 * props.gift.availability_remains / props.gift.availability_total;
+  const progress = total ? 100 * remains / total : 0;
 
   return (
     <div class={styles.limitedProgressWrap}>
       <div class={styles.limitedProgressBar}>
-        <div class={styles.limitedProgressProgress} style={{width: `${100 * props.gift.availability_remains / props.gift.availability_total}%`}} />
+        <div class={styles.limitedProgressProgress} style={{width: `${progress}%`}} />
         <div class={styles.limitedProgressText} style={{
           'background-image': `linear-gradient(calc(90deg * var(--reflect)), #fff ${progress}%, var(--secondary-text-color) ${progress}%)`
         }}>
           {left}
-          {i18n('StarGiftLimitedSold2', [props.gift.availability_total - props.gift.availability_remains])}
+          {i18n('StarGiftLimitedSold2', [total - remains])}
         </div>
       </div>
     </div>
@@ -810,9 +818,17 @@ function ChosenGiftPage(props: {
   peerName: string
   chosenGift: GiftOption
   disallowedGifts?: DisallowedGifts
+  isOpen: boolean
   onBack: () => void
   onClose: () => void
 }) {
+  const context = usePopupContext();
+  // remembered: another gift chosen before the slide back is over opens this very page again
+  let left = false;
+  createEffect(() => {
+    if(!props.isOpen) left = true;
+  });
+  onCleanup(() => left = true);
   const giftPolicy = props.chosenGift.type === 'stargift' ?
     getStarGiftSendPolicy(props.chosenGift, props.disallowedGifts) : undefined;
   const [textWithEntities, setTextWithEntities] = createSignal<TextWithEntities>();
@@ -820,6 +836,22 @@ function ChosenGiftPage(props: {
   const [payWithStars, setPayWithStars] = createSignal(false);
   const [withUpgrade, setWithUpgrade] = createSignal(!!giftPolicy?.forceUpgrade);
   const [sending, setSending] = createSignal(false);
+
+  /** What the button names, and all the user agrees to pay. */
+  const price = (): NonNullable<PopupPaymentOptions['expectedPrice']> => {
+    const {chosenGift} = props;
+    if(chosenGift.type === 'stargift') {
+      const gift = chosenGift.raw as StarGift.starGift;
+      const amount = withUpgrade() && gift.upgrade_stars !== undefined ?
+        bigInt(gift.stars as string).add(gift.upgrade_stars).toString() :
+        gift.stars;
+      return {amount, currency: STARS_CURRENCY};
+    }
+
+    return payWithStars() && chosenGift.priceStars !== undefined ?
+      {amount: chosenGift.priceStars, currency: STARS_CURRENCY} :
+      {amount: chosenGift.price, currency: chosenGift.currency};
+  };
 
   const message = createMemo<Message.messageService>(() => ({
     _: 'messageService',
@@ -833,14 +865,15 @@ function ChosenGiftPage(props: {
       pFlags: {}
     } : {
       _: 'messageActionGiftPremium',
-      currency: payWithStars() ? STARS_CURRENCY : props.chosenGift.currency,
-      amount: payWithStars() ? props.chosenGift.priceStars : props.chosenGift.price,
+      ...price(),
       days: props.chosenGift.months * 30
     }
   }));
 
   async function handleSubmit() {
+    left = false;
     const managers = bindManagersToSession(rootScope.managers);
+    const expectedPrice = price();
     setSending(true);
     let invoice: InputInvoice;
     if(props.chosenGift.type === 'stargift') {
@@ -884,7 +917,9 @@ function ChosenGiftPage(props: {
       const popup = await createPaymentPopup({
         inputInvoice: invoice,
         noShowIfStars: true,
-        purpose: 'stargift'
+        purpose: 'stargift',
+        expectedPrice,
+        isCancelled: () => left || context.destroyed
       });
       popup.addEventListener('finish', (result) => {
         if(result === 'paid' || result === 'pending') {
@@ -941,11 +976,12 @@ function ChosenGiftPage(props: {
             ) : (
               <PremiumGiftBubble
                 title={i18n('ActionGiftPremiumTitle2', [formatMonthsDuration(props.chosenGift.months, false)])}
-                subtitle={
-                  textWithEntities() ?
-                    wrapRichText(textWithEntities().text, {entities: textWithEntities().entities}) :
-                    i18n('ActionGiftPremiumSubtitle2')
-                }
+                subtitle={(() => {
+                  const caption = textWithEntities();
+                  return caption ?
+                    wrapRichText(caption.text, {entities: caption.entities}) :
+                    i18n('ActionGiftPremiumSubtitle2');
+                })()}
                 buttonText={i18n('ActionGiftPremiumView')}
                 assetName={`Gift${props.chosenGift.months}`}
               />
@@ -1015,50 +1051,60 @@ function ChosenGiftPage(props: {
             ]) : ''}
           </div>
 
-          {props.chosenGift.type === 'stargift' &&
-            (props.chosenGift.raw as StarGift.starGift).upgrade_stars &&
-            giftPolicy?.upgradeAllowed &&
-            !giftPolicy.forceUpgrade && (
-            <>
-              <div class={styles.formSheet}>
-                <Row>
-                  <Row.CheckboxFieldToggle>
-                    <CheckboxFieldTsx
-                      checked={withUpgrade()}
-                      toggle
-                      onChange={setWithUpgrade}
-                    />
-                  </Row.CheckboxFieldToggle>
-                  <Row.Title>
-                    <I18nTsx
-                      key="StarGiftMakeUnique"
-                      args={[
-                        <StarsStar />,
-                        numberThousandSplitterForStars((props.chosenGift.raw as StarGift.starGift).upgrade_stars)
-                      ]}
-                    >
-                    </I18nTsx>
-                  </Row.Title>
-                </Row>
-              </div>
-              <div class={styles.formHint}>
-                <I18nTsx
-                  key="StarGiftMakeUniqueHint"
-                  args={[
-                    wrapRichText(props.peerName),
-                    (() => {
-                      const a = anchorCallback(() => createStarGiftUpgradePopup({
-                        gift: props.chosenGift as MyStarGift,
-                        descriptionForPeerId: props.peerId
-                      }));
-                      a.append(i18n('StarGiftMakeUniqueLink'));
-                      return a;
-                    })()
-                  ]}
-                />
-              </div>
-            </>
-          )}
+          {(() => {
+            if(
+              props.chosenGift.type !== 'stargift' ||
+              props.chosenGift.raw._ !== 'starGift' ||
+              !props.chosenGift.raw.upgrade_stars ||
+              !giftPolicy?.upgradeAllowed ||
+              giftPolicy.forceUpgrade
+            ) {
+              return;
+            }
+            const gift = props.chosenGift;
+            const upgradeStars = props.chosenGift.raw.upgrade_stars;
+            return (
+              <>
+                <div class={styles.formSheet}>
+                  <Row>
+                    <Row.CheckboxFieldToggle>
+                      <CheckboxFieldTsx
+                        checked={withUpgrade()}
+                        toggle
+                        onChange={setWithUpgrade}
+                      />
+                    </Row.CheckboxFieldToggle>
+                    <Row.Title>
+                      <I18nTsx
+                        key="StarGiftMakeUnique"
+                        args={[
+                          <StarsStar />,
+                          numberThousandSplitterForStars(upgradeStars)
+                        ]}
+                      >
+                      </I18nTsx>
+                    </Row.Title>
+                  </Row>
+                </div>
+                <div class={styles.formHint}>
+                  <I18nTsx
+                    key="StarGiftMakeUniqueHint"
+                    args={[
+                      wrapRichText(props.peerName),
+                      (() => {
+                        const a = anchorCallback(() => createStarGiftUpgradePopup({
+                          gift,
+                          descriptionForPeerId: props.peerId
+                        }));
+                        a.append(i18n('StarGiftMakeUniqueLink'));
+                        return a;
+                      })()
+                    ]}
+                  />
+                </div>
+              </>
+            );
+          })()}
         </Scrollable>
       </div>
 
@@ -1069,29 +1115,7 @@ function ChosenGiftPage(props: {
       >
         <I18nTsx
           key="StarGiftSend"
-          args={[(() => {
-            if(props.chosenGift.type === 'stargift') {
-              const gift = props.chosenGift.raw as StarGift.starGift;
-              let stars = gift.stars;
-              if(withUpgrade()) {
-                stars = bigInt(stars as string).add(gift.upgrade_stars).toString();
-              }
-              return paymentsWrapCurrencyAmount(stars, STARS_CURRENCY);
-            }
-
-            if(payWithStars()) {
-              return paymentsWrapCurrencyAmount(
-                props.chosenGift.priceStars,
-                STARS_CURRENCY
-              );
-            }
-
-            return paymentsWrapCurrencyAmount(
-              props.chosenGift.price,
-              props.chosenGift.currency
-            );
-          })()
-          ]}
+          args={[paymentsWrapCurrencyAmount(price().amount, price().currency)]}
         />
       </Button>
     </div>
@@ -1212,15 +1236,21 @@ export default async function showSendGiftPopup(options: {
           profileStoreActions={profileStoreActions}
           initialCategory={options.category}
         />
-        <Show when={chosenGift() !== undefined && !(chosenGift() as MyStarGift).isResale}>
-          <ChosenGiftPage
-            peerId={peerId}
-            peerName={peer._ === 'user' ? peer.first_name : peer.title}
-            chosenGift={chosenGift()}
-            disallowedGifts={disallowedGifts}
-            onBack={() => setCurrentPage(0)}
-            onClose={() => setShow(false)}
-          />
+        <Show when={(() => {
+          const gift = chosenGift();
+          return gift && !(gift as MyStarGift).isResale ? gift : undefined;
+        })()}>
+          {(gift) => (
+            <ChosenGiftPage
+              peerId={peerId}
+              peerName={(peer._ === 'user' ? peer.first_name : peer.title) ?? ''}
+              chosenGift={gift()}
+              disallowedGifts={disallowedGifts}
+              isOpen={currentPage() === 1}
+              onBack={() => setCurrentPage(0)}
+              onClose={() => setShow(false)}
+            />
+          )}
         </Show>
         <Show when={chosenGift() !== undefined && (chosenGift() as MyStarGift).isResale}>
           <ResaleOptionsPage

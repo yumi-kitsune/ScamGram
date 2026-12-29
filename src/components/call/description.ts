@@ -7,8 +7,8 @@ import {i18n, LangPackKey} from '@lib/langPack';
 
 export default class CallDescriptionElement {
   private container: HTMLElement;
-  private state: CALL_STATE;
-  private interval: number;
+  private state: CALL_STATE | undefined;
+  private interval: number | undefined;
 
   constructor(private appendTo: HTMLElement) {
     this.container = document.createElement('div');
@@ -62,7 +62,9 @@ export default class CallDescriptionElement {
           langPackKey = 'VoipExchangingKeys';
           break;
         case CALL_STATE.CLOSED:
-          langPackKey = instance.connectedAt !== undefined ? 'Call.StatusEnded' : 'Call.StatusFailed';
+          langPackKey = (instance as CallInstance).discardReason?._ === 'phoneCallDiscardReasonBusy' ?
+            'Call.StatusBusy' :
+            (instance.connectedAt !== undefined ? 'Call.StatusEnded' : 'Call.StatusFailed');
           break;
         default:
           langPackKey = 'Call.StatusConnecting';

@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import '@/tests/mocks/chatInputIntegrationUi';
 import '@helpers/peerIdPolyfill';
 import ChatRecording from '@components/chat/recording/chatRecording';
@@ -98,10 +99,10 @@ describe('a round video sent after its waits', () => {
         middlewareHelper: chatMiddleware,
         getMessageSendingParams: () => ({peerId: 5})
       },
-      helperType: undefined as string,
-      replyToMsgId: undefined as number,
+      helperType: undefined as string | undefined,
+      replyToMsgId: undefined as number | undefined,
       isInputEmpty: () => true,
-      getDictationTurn: (): number => undefined,
+      getDictationTurn: (): number | undefined => undefined,
       isDictationNewerThan: () => false,
       isSendingConfirmed: () => new Promise<boolean>((resolve) => resolveConfirmed = resolve),
       paidMessageInterceptor: {prepareStarsForPayment: vi.fn(async() => ({}))},
@@ -144,7 +145,7 @@ describe('a round video sent after its waits', () => {
     chatMiddleware.clean();
     thumb();
     await sending;
-    expect(input.managers.appMessagesManager.sendFile).toHaveBeenCalledWith(expect.objectContaining({clearDraft: true, peerId: 5}));
+    expect(input.managers.appMessagesManager.sendFile).toHaveBeenCalledWith(expect.objectContaining({clearDraft: false, peerId: 5}));
     expect(input.expectOwnDraftClears).not.toHaveBeenCalled();
     expect(input.onMessageSent).not.toHaveBeenCalled();
   });

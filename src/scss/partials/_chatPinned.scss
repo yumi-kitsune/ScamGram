@@ -738,11 +738,6 @@
     width: 100%;
     padding: 0 .75rem;
 
-    // the link carries no `href`: no UA pointer, and the `cursor: default` of `.sidebar-header` would win
-    a {
-      cursor: pointer;
-    }
-
     // `.emoji-status` is a `display: flex` box built for the peer title: inside a sentence it has to stay inline or it
     // breaks the line and drops the title's spacing
     .emoji-status {
@@ -1063,6 +1058,11 @@
   color: var(--secondary-text-color);
   line-height: var(--line-height-14);
   word-break: break-word;
+}
+
+// * the names in a plate's sentence wrap with it (the topbar keeps its own titles on one line)
+.topbar .pinned-actions-text .peer-title {
+  white-space: normal;
 }
 
 .pinned-remove-fee {

@@ -1,16 +1,20 @@
 import {Component, createEffect, createSignal, on, onCleanup, onMount, untrack} from 'solid-js';
+import {hotRef} from '@helpers/hotModule';
 import {render} from 'solid-js/web';
 
 import {Theme, WallPaper} from '@layer';
 import themeControllerSingleton, {ThemeController} from '@helpers/themeController';
 import {getColorsFromWallPaper} from '@helpers/color';
 import ChatBackgroundGradientRenderer from '@components/chat/gradientRenderer';
+import cachePattern from '@components/chat/bubbles/cachePattern';
+import {IS_CHROMIUM} from '@environment/userAgent';
 import ChatBackgroundPatternRenderer, {GiftPatternArea} from '@components/chat/patternRenderer';
 import ChatBackgroundStore from '@lib/chatBackgroundStore';
 import appDownloadManager from '@lib/appDownloadManager';
 import renderImageFromUrl from '@helpers/dom/renderImageFromUrl';
-import {averageColorFromCanvas, averageColorFromImage} from '@helpers/averageColor';
+import {averageColorFromImage} from '@helpers/averageColor';
 import highlightingColor from '@helpers/highlightingColor';
+import {isObjectURL} from '@helpers/objectUrlUtils';
 import rootScope from '@lib/rootScope';
 import windowSize from '@helpers/windowSize';
 import {logger, LogTypes} from '@lib/logger';
@@ -53,6 +57,8 @@ export type ChatBackgroundProps = {
   onHighlightColor?: (hsla: string) => void;
   onCachedStatus?: (cached: boolean) => void;
   onReady?: () => void;
+  /** The background is on screen: with `deferReveal` that comes after `onReady`, or never. */
+  onRevealed?: () => void;
   // The gradient may paint before the pattern download, but onReady still waits for the pattern.
   colorsFirst?: boolean;
   /** The caller invokes `reveal()` synchronously (with the bubble mount); `onReady` fires once staging is complete. Called with a no-op `reveal` when the bg is unchanged. */
@@ -163,10 +169,10 @@ function createGiftModel(
   const el = document.createElement('div');
   el.classList.add(styles.GiftModel);
   const middlewareHelper = getMiddleware();
-  let size: number, area: GiftPatternArea, shown: {width: number, height: number};
+  let size: number | undefined, area: GiftPatternArea | undefined, shown: {width: number, height: number} | undefined;
   // the canvas is drawn at window size and cover-fitted, which a smaller preview crops: the model goes where its slot is shown
   const place = () => {
-    if(!area || !shown?.width) {
+    if(!area || !shown?.width || size === undefined) {
       return;
     }
 
@@ -185,7 +191,7 @@ function createGiftModel(
   });
   resizeObserver.observe(patternCanvas);
 
-  patternRenderer.setGiftAreaListener(patternCanvas, (newArea) => {
+  patternRenderer.setDrawListener(patternCanvas, (newArea) => {
     el.classList.toggle('hide', !newArea);
     area = newArea;
     if(!area) {
@@ -193,8 +199,8 @@ function createGiftModel(
     }
 
     if(size === undefined) {
-      size = Math.round(area.width);
-      el.style.width = el.style.height = size + 'px';
+      const stickerSize = size = Math.round(area.width);
+      el.style.width = el.style.height = stickerSize + 'px';
       const middleware = middlewareHelper.get();
       import('@components/wrappers/sticker').then(({default: wrapSticker}) => {
         if(!middleware()) return;
@@ -202,8 +208,8 @@ function createGiftModel(
           doc,
           div: el,
           middleware,
-          width: size,
-          height: size,
+          width: stickerSize,
+          height: stickerSize,
           play: true,
           loop: false,
           group: 'none',
@@ -388,11 +394,25 @@ function resolveTransition(
   return requested;
 }
 
-function computeHighlightingHsla(built: BuiltContent): string | undefined {
-  if(!built.gradientCanvas && !built.image) return;
+// By the picture's URL: its average colour takes decoding the whole of it on the main thread, and it is asked for on every opening.
+// Not by a data URL, which is the picture itself.
+const imageHighlightingColors: Map<string, string> = new Map();
+const MAX_IMAGE_COLORS = 50;
+
+function computeHighlightingHsla({image, gradientRenderer}: BuiltContent, url?: string): string | undefined {
   try {
-    const pixel = built.image ? averageColorFromImage(built.image) : averageColorFromCanvas(built.gradientCanvas!);
-    return highlightingColor(Array.from(pixel) as any);
+    if(!image || !url) {
+      return gradientRenderer && highlightingColor(Array.from(gradientRenderer.getAverageColor()) as any);
+    }
+
+    let color = imageHighlightingColors.get(url);
+    if(!color) {
+      color = highlightingColor(Array.from(averageColorFromImage(image)) as any);
+      if(imageHighlightingColors.size >= MAX_IMAGE_COLORS) imageHighlightingColors.clear();
+      if(isObjectURL(url)) imageHighlightingColors.set(url, color);
+    }
+
+    return color;
   } catch(err) {
     log.warn('highlighting color failed', err);
   }
@@ -409,6 +429,8 @@ export const ChatBackground: Component<ChatBackgroundProps> = (props) => {
 
   let visibleSlot!: Slot;
   let stagingSlot!: Slot;
+  /** What the staging slot holds for its reveal. */
+  let staged: BuiltContent | undefined;
 
   let tempId = 0;
 
@@ -416,9 +438,13 @@ export const ChatBackground: Component<ChatBackgroundProps> = (props) => {
   const managers = (): ReadingManagers | undefined => props.managers ?? rootScope.managers;
 
   let settleFade: (() => void) | undefined;
+  let releasePattern: VoidFunction | undefined;
 
   const presentStagingSlot = (transition: ChatBackgroundTransition) => {
+    staged = undefined;
     settleFade?.();
+    releasePattern?.();
+    releasePattern = undefined;
     const incoming = stagingSlot;
     const outgoing = visibleSlot;
 
@@ -489,6 +515,7 @@ export const ChatBackground: Component<ChatBackgroundProps> = (props) => {
     window.addEventListener('resize', onResize);
     onCleanup(() => {
       window.removeEventListener('resize', onResize);
+      releasePattern?.();
       clearSlot(visibleSlot);
       clearSlot(stagingSlot);
     });
@@ -501,6 +528,7 @@ export const ChatBackground: Component<ChatBackgroundProps> = (props) => {
       const myTempId = ++tempId;
       const ctl = themeController();
       const mgrs = managers();
+      const {onRevealed} = props;
 
       let theme = propTheme;
       let wallPaper = propWallPaper;
@@ -515,8 +543,10 @@ export const ChatBackground: Component<ChatBackgroundProps> = (props) => {
 
       if(visibleSlot.appliedTheme === resolved.theme && visibleSlot.appliedWallPaper === resolved.wallPaper && !visibleSlot.colorsOnly) {
         log('same background, skipping');
+        staged = undefined;
         props.onCachedStatus?.(true);
         props.deferReveal?.(noop);
+        onRevealed?.();
         props.onReady?.();
         return;
       }
@@ -544,7 +574,7 @@ export const ChatBackground: Component<ChatBackgroundProps> = (props) => {
           url = await urlOrPromise;
         } catch(err) {
           log.warn('wallpaper load failed', err);
-          props.onReady?.();
+          if(myTempId === tempId) props.onReady?.();
           return;
         }
         if(myTempId !== tempId) return;
@@ -571,16 +601,25 @@ export const ChatBackground: Component<ChatBackgroundProps> = (props) => {
       settleFade?.();
       clearSlot(stagingSlot);
       attachBuiltToSlot(stagingSlot, built);
+      staged = built;
 
-      const hsla = computeHighlightingHsla(built);
-      if(hsla) props.onHighlightColor?.(hsla);
+      const hsla = computeHighlightingHsla(built, url);
 
-      // `gradientRendererRef` rides inside `reveal` so mirror consumers swap their source in the same paint frame as the slot flip
+      // `gradientRendererRef` and `onHighlightColor` ride inside `reveal`: they change in the same paint frame as the slot flip, and not at all for a chat left before it
       const reveal = () => {
+        if(staged !== built) return;
         presentStagingSlot(transition);
+        // In PiP the pattern can be cover-fitted to a different aspect ratio than the gradient.
+        if(IS_CHROMIUM && layer.ownerDocument === document && layer.parentElement === appChatBackground.element &&
+          built.gradientCanvas && built.gradientRenderer && built.patternRenderer &&
+          built.patternCanvas?.classList.contains(styles.Blend) && !built.giftModel) {
+          releasePattern = cachePattern(built.gradientCanvas, built.patternCanvas, built.gradientRenderer, built.patternRenderer);
+        }
         props.gradientRendererRef?.(built.gradientRenderer, {
           isDarkMaskPattern: built.isDarkPattern && !built.isTinted
         });
+        if(hsla) props.onHighlightColor?.(hsla);
+        onRevealed?.();
       };
       if(props.deferReveal) {
         props.deferReveal(reveal);
@@ -631,16 +670,18 @@ const appChatBackground = (() => {
     if(mounted) return;
     mounted = true;
 
+    const onGradientRenderer: ChatBackgroundProps['gradientRendererRef'] = hotRef((r, meta) => {
+      activeGradientRenderer = r;
+      activeGradientMeta = meta;
+      for(const listener of gradientRendererListeners) listener(r, meta);
+    });
+
     render(() => (
       <ChatBackground
         theme={props().theme}
         wallPaper={props().wallPaper}
         transition={props().transition}
-        gradientRendererRef={(r, meta) => {
-          activeGradientRenderer = r;
-          activeGradientMeta = meta;
-          for(const listener of gradientRendererListeners) listener(r, meta);
-        }}
+        gradientRendererRef={onGradientRenderer}
         onHighlightColor={(hsla) => {
           lastHighlightHsla = hsla;
           // :root is always updated (the auth shell, sidebars and bubbles outside a chat container read it); the singleton is no ancestor of bubbles
@@ -650,6 +691,7 @@ const appChatBackground = (() => {
         }}
         onCachedStatus={(cached) => props().onCachedStatus?.(cached)}
         onReady={() => props().onReady?.()}
+        onRevealed={props().onRevealed}
         deferReveal={props().deferReveal}
       />
     ), element);
@@ -688,8 +730,11 @@ const appChatBackground = (() => {
     latestReady = new Promise<void>((r) => resolve = r);
     pendingResolve = resolve;
 
-    // the inner effect does not fire when theme and wallPaper are unchanged, and awaiters would hang: short-circuit
+    // already on screen: nothing to wait for
     if(hasSettled && lastAppliedTheme === resolvedTheme && lastAppliedWallPaper === resolvedWallPaper) {
+      // the inner effect drops a render that is not on screen yet: it belongs to a chat already left
+      setProps({theme: resolvedTheme, wallPaper: resolvedWallPaper});
+
       opts.onCachedStatus?.(true);
       // A returning chat still needs the wallpaper's highlight color on its container even when the background is already current.
       if(lastHighlightHsla !== undefined) {
@@ -710,10 +755,12 @@ const appChatBackground = (() => {
       onCachedStatus: opts.onCachedStatus,
       onHighlightColor: opts.onHighlightColor,
       deferReveal: opts.deferReveal,
-      onReady: () => {
-        hasSettled = true;
+      onRevealed: () => {
         lastAppliedTheme = resolvedTheme;
         lastAppliedWallPaper = resolvedWallPaper;
+      },
+      onReady: () => {
+        hasSettled = true;
         if(pendingTheme === resolvedTheme && pendingWallPaper === resolvedWallPaper) {
           pendingTheme = undefined;
           pendingWallPaper = undefined;

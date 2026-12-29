@@ -3,6 +3,7 @@ import {Transition} from 'solid-transition-group';
 import {IS_MOBILE} from '@environment/userAgent';
 import Modes from '@config/modes';
 import createFocusTrap from '@helpers/dom/focusTrap';
+import isImeKeyEvent from '@helpers/dom/isImeKeyEvent';
 import track from '@helpers/solid/track';
 import I18n from '@lib/langPack';
 import {FlagFilters} from '@components/sidebarRight/tabs/adminRecentActions/filters/flagFilters';
@@ -34,12 +35,12 @@ export const Filters = (props: FiltersProps) => {
 
 
   const onReset = () => batch(() => {
-    props.onCommit(null);
+    props.onCommit?.(null);
     props.onClose?.();
   });
 
   const onCommit = (committedFilters?: CommittedFilters | null) => batch(() => {
-    props.onCommit(committedFilters);
+    props.onCommit?.(committedFilters ?? null);
     props.onClose?.();
   });
 
@@ -50,7 +51,7 @@ export const Filters = (props: FiltersProps) => {
     setTimeout(() => el.focus(), focusDelay)
   };
 
-  let cardEl: HTMLDivElement;
+  let cardEl: HTMLDivElement | undefined;
   createEffect(on(() => props.open, (open) => {
     if(!open || !cardEl) return;
 
@@ -60,7 +61,7 @@ export const Filters = (props: FiltersProps) => {
   }));
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if(Modes.a11y && e.key === 'Escape') {
+    if(Modes.a11y && e.key === 'Escape' && !isImeKeyEvent(e)) {
       e.preventDefault();
       e.stopPropagation();
       props.onClose?.();

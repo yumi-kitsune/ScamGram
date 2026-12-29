@@ -29,10 +29,10 @@ export type LoadStateResult = {
   state: State,
   common: StateCommon,
   resetStorages: Map<keyof StoragesResults, (PeerId | UserId | ChatId)[]>,
-  newVersion: string,
-  oldVersion: string,
+  newVersion: string | undefined,
+  oldVersion: string | undefined,
   pushedKeys: Set<keyof State>,
-  userId: UserId
+  userId: UserId | undefined,
   unreadable?: boolean,
   settingsChange?: SettingsChange
 };
@@ -62,7 +62,7 @@ const RESET_WITH_BUILD: Array<keyof State> = [
   'build'
 ];
 
-function AnyStateWriter<S>(log: ReturnType<typeof logger>, keys: string[], init: S) {
+function AnyStateWriter<S extends object>(log: ReturnType<typeof logger>, keys: string[], init: S) {
   const pushedKeys: Set<keyof S> = new Set();
   const pushToState = <T extends keyof S>(key: T, value: S[T]) => {
     state[key] = value;
@@ -166,7 +166,7 @@ const STATE_STEPS = {
       });
     }
   },
-  VALIDATE: <T>(writer: ReturnType<typeof AnyStateWriter<T>>, init: T) => {
+  VALIDATE: <T extends object>(writer: ReturnType<typeof AnyStateWriter<T>>, init: T) => {
     const SKIP_VALIDATING_PATHS: Set<string> = new Set([
       'settings.themes'
     ]);
@@ -199,7 +199,7 @@ const STATE_STEPS = {
     writer.push('pinnedOrders', copy(STATE_INIT.pinnedOrders));
   },
   VERSION: (writer: ReturnType<typeof StateWriter>) => {
-    let newVersion: string, oldVersion: string;
+    let newVersion: string | undefined, oldVersion: string | undefined;
     // * the migrations go with the build, which is written at once; the version stays as it was until its
     // * message has come, and every start until then finds it new
     if(writer.state.build !== BUILD) {
@@ -228,7 +228,7 @@ const STATE_STEPS = {
 
     return {newVersion, oldVersion};
   },
-  CHANGED_USER: (writer: ReturnType<typeof StateWriter>, userId: UserId) => {
+  CHANGED_USER: (writer: ReturnType<typeof StateWriter>, userId: UserId | undefined) => {
     const {state} = writer;
     if(isStateOfAnotherUser(state, userId)) {
       writer.log.warn('the account has changed', state.userId, userId);
@@ -263,9 +263,13 @@ const STATE_STEPS = {
   }
 };
 
+// every storage made is kept for good (`AppStorage.STORAGES`), and the states are loaded again after each lock
+const stateStorages: {[accountNumber in ActiveAccountNumber | 'old']?: StateStorage} = {};
+const getStateStorage = (accountNumber: ActiveAccountNumber | 'old') => stateStorages[accountNumber] ??= new StateStorage(accountNumber);
+
 async function loadStateForAccount(accountNumber: ActiveAccountNumber): Promise<LoadStateResult> {
   const log = logger(`STATE-LOADER-ACCOUNT-${accountNumber}`);
-  const stateStorage = new StateStorage(accountNumber);
+  const stateStorage = getStateStorage(accountNumber);
 
   const [accountData, ...arr] = await Promise.all([
     AccountController.get(accountNumber),
@@ -329,7 +333,7 @@ async function loadStateForAccount(accountNumber: ActiveAccountNumber): Promise<
 
 async function loadOldState(): Promise<LoadStateResult> {
   const log = logger('STATE-LOADER');
-  const stateStorage = new StateStorage('old');
+  const stateStorage = getStateStorage('old');
 
   const totalPerf = performance.now();
   const recordPromise = recordPromiseBound(log);
@@ -553,7 +557,7 @@ async function loadStateForAllAccounts() {
   const perf = performance.now();
   const hasMultiAccount = await checkIfHasMultiAccount() && !TEST_MULTI_MIGRATION;
 
-  let stateForFirstAccount: LoadStateResult;
+  let stateForFirstAccount: LoadStateResult | undefined;
 
   const restPromise = Promise.all([
     loadStateForAccount(2),
@@ -601,7 +605,13 @@ async function loadStateForAllAccounts() {
   };
 }
 
-let promise: ReturnType<typeof loadStateForAllAccounts>;
+let promise: ReturnType<typeof loadStateForAllAccounts> | undefined;
+
+/** The next load reads the disk anew: the client was locked, and what was read before is not to be kept through it */
+export function forgetLoadedStates() {
+  promise = undefined;
+}
+
 export default function loadStateForAllAccountsOnce() {
   // * a worker of the site turning the passcode on or off moves the accounts and their states between the encrypted
   // * stores and the clear: read half way through, a slot would look signed out - signed out for that start, its old

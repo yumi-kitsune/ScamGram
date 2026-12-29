@@ -4,7 +4,7 @@ import type {AnimationItemGroup} from '@components/animationIntersector';
 import CustomEmojiElement from '@lib/customEmoji/element';
 import {CustomEmojiRendererElement} from '@lib/customEmoji/renderer';
 import {makeMediaSize} from '@helpers/mediaSize';
-import {createFullySelectedNodeDecorationPlugin} from '@components/chat/inputEditor/extensions/nodeViewHelpers';
+import {createFullySelectedNodeDecorationPlugin, ruleAttribute} from '@components/chat/inputEditor/extensions/nodeViewHelpers';
 import {SINGLE_EMOJI_REG_EXP} from '@lib/richTextProcessor';
 
 const TRANSPARENT_PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAAtJREFUGFdjYAACAAAFAAGq1chRAAAAAElFTkSuQmCC';
@@ -30,7 +30,7 @@ function getCustomEmojiRenderer(input: HTMLElement) {
   if(state) return state;
 
   // * a field whose emoji are not the composer's size says theirs, so that they are drawn at it, not stretched to it
-  const size = +input.dataset.customEmojiSize;
+  const size = Number(input.dataset.customEmojiSize);
   const renderer = CustomEmojiRendererElement.create({
     wrappingDraft: true,
     customEmojiSize: size ? makeMediaSize(size, size) : undefined,
@@ -92,12 +92,9 @@ export const ChatCustomEmoji = Node.create({
   draggable: false,
 
   addAttributes() {
-    // * read by the rules below only: an attribute without a `parseHTML` of its own is read off the element's
-    // * attribute of its name, over what the rule found
-    const parseHTML = (): null => null;
     return {
-      documentId: {default: '', rendered: false, parseHTML},
-      emoji: {default: '', rendered: false, parseHTML}
+      documentId: ruleAttribute(''),
+      emoji: ruleAttribute('')
     };
   },
 
@@ -105,12 +102,12 @@ export const ChatCustomEmoji = Node.create({
     return [{
       tag: '[data-sticker-emoji][data-doc-id]',
       getAttrs: (element) => pastedCustomEmoji(
-        element.getAttribute('data-doc-id'),
+        element.getAttribute('data-doc-id') || '',
         element.getAttribute('data-sticker-emoji') || element.getAttribute('alt') || element.textContent || ''
       )
     }, {
       tag: 'tg-emoji[emoji-id]',
-      getAttrs: (element) => pastedCustomEmoji(element.getAttribute('emoji-id'), element.textContent || '')
+      getAttrs: (element) => pastedCustomEmoji(element.getAttribute('emoji-id') || '', element.textContent || '')
     }];
   },
 

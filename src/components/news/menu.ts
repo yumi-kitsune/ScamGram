@@ -5,6 +5,9 @@ import IS_TOUCH_SUPPORTED from '@environment/touchSupport';
 import filterAsync from '@helpers/array/filterAsync';
 import verifyMenuItem from '@helpers/verifyMenuItem';
 import {copyTextToClipboard} from '@helpers/clipboard';
+import {copyTmeLink} from '@helpers/copyContact';
+import rootScope from '@lib/rootScope';
+import {subscribeOn} from '@helpers/solid/subscribeOn';
 import {AccountSession, getAccountSession, isSessionLeaving} from '@lib/accounts/getCurrentAccount';
 import type {ButtonMenuItemOptionsVerifiable} from '@components/buttonMenu';
 import {getSponsoredMessageButtons} from '@components/chat/contextMenu';
@@ -32,6 +35,9 @@ export function createNewsMenu(options: {
   onNotInterested: (post: NewsPost) => void,
   onShare: (post: NewsPost) => void,
   canShare: (post: NewsPost) => MaybePromise<boolean>,
+  /** A public channel's post: its t.me path. */
+  getLinkPath: (post: NewsPost) => string | undefined,
+  onLinkCopied: (post: NewsPost) => void,
   getTranslationState: (post: NewsPost) => Promise<NewsPostTranslationState>,
   onTranslate: (post: NewsPost) => void,
   onTranslateTo: (post: NewsPost) => void,
@@ -41,7 +47,7 @@ export function createNewsMenu(options: {
   onHidden?: () => void,
   middleware: Middleware
 }) {
-  let item: NewsItem;
+  let item: NewsItem | undefined;
   let session: AccountSession;
 
   const getButtons = (): ButtonMenuItemOptionsVerifiable[] => {
@@ -54,8 +60,9 @@ export function createNewsMenu(options: {
     }
 
     const post = item;
-    const translation = options.getTranslationState(post).catch((): NewsPostTranslationState => undefined);
+    const translation = options.getTranslationState(post).catch((): NewsPostTranslationState | undefined => undefined);
     const canVote = options.canVote(post);
+    const link = options.getLinkPath(post);
     return [{
       icon: 'like',
       text: 'News.Interesting',
@@ -84,29 +91,46 @@ export function createNewsMenu(options: {
       onClick: () => options.onTranslateTo(post),
       verify: async() => !!(await translation)?.canTranslateTo
     }, {
+      icon: 'link',
+      text: 'CopyLink',
+      onClick: () => {
+        if(!link) return;
+        copyTmeLink(link);
+        options.onLinkCopied(post);
+      },
+      verify: () => !!link,
+      separator: true
+    }, {
       icon: 'forward',
       text: 'Share',
       onClick: () => options.onShare(post),
       verify: () => options.canShare(post),
-      separator: true
+      separator: !link
     }];
   };
 
-  let target: HTMLElement;
+  let target: HTMLElement | undefined;
+  // News stays with the account gone: so does nothing of the post the menu was last of
+  const forget = () => item = target = undefined;
+  subscribeOn(rootScope)('account_switched', forget);
+
   return createContextMenu({
     listenTo: options.listenTo,
     // Preserve the browser's Copy menu for mouse selections.
     findElement: (e) => {
       const target = e.target as HTMLElement;
       const selection = !IS_TOUCH_SUPPORTED && target.ownerDocument.getSelection();
-      if(selection && !selection.isCollapsed && selection.containsNode(target, true)) return;
-      return target.closest<HTMLElement>('[data-news-key]');
+      const card = selection && !selection.isCollapsed && selection.containsNode(target, true) ?
+        null :
+        target.closest<HTMLElement>('[data-news-key]');
+      return card as HTMLElement;
     },
     buttons: [],
     filterButtons: async() => {
       const asked = item, card = target;
-      const buttons = await filterAsync(getButtons(), verifyMenuItem);
-      const still = asked === item && card?.isConnected && options.canOpen() && options.findItem(card.dataset.newsKey) === asked &&
+      const buttons = (await filterAsync(getButtons(), verifyMenuItem)).filter((button): button is ButtonMenuItemOptionsVerifiable => !!button);
+      const key = card?.dataset.newsKey;
+      const still = asked === item && card?.isConnected && key !== undefined && options.canOpen() && options.findItem(key) === asked &&
         !isSessionLeaving(session);
       return still ? buttons : [];
     },
@@ -115,7 +139,8 @@ export function createNewsMenu(options: {
     onOpen: (e, element) => {
       target = element;
       session = getAccountSession();
-      item = options.canOpen() ? options.findItem(element.dataset.newsKey) : undefined;
+      const key = element.dataset.newsKey;
+      item = options.canOpen() && key !== undefined ? options.findItem(key) : undefined;
       if(!item) {
         return false;
       }

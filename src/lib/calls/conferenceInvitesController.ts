@@ -18,7 +18,7 @@ import callsController from '@lib/calls/callsController';
 import ConferenceInviteInstance from '@lib/calls/conferenceInviteInstance';
 import groupCallsController from '@lib/calls/groupCallsController';
 import GROUP_CALL_STATE from '@lib/calls/groupCallState';
-import {CALL_REQUEST_TIMEOUT} from '@lib/calls/constants';
+import {CALL_RING_TIMEOUT} from '@lib/calls/constants';
 import {getConferenceCallState} from '@lib/calls/helpers/conferenceCallAction';
 import sameInputGroupCall from '@lib/calls/helpers/sameInputGroupCall';
 import preloadCallAssets from '@lib/calls/helpers/preloadCallAssets';
@@ -125,7 +125,14 @@ export class ConferenceInvitesController extends EventListenerBase<{
     const conferenceId = '' + action.call_id;
     const isInvitation = getConferenceCallState(action) === 'invitation';
 
-    if(!isInvitation || !message.peerId.isUser()) {
+    const {peerId, mid, fromId} = message;
+    if(!isInvitation || !peerId || !peerId.isUser() || mid === undefined || fromId === undefined) {
+      this.unregister(key);
+      return;
+    }
+
+    const serverMsgId = getServerMessageId(mid);
+    if(serverMsgId === undefined) {
       this.unregister(key);
       return;
     }
@@ -137,11 +144,11 @@ export class ConferenceInvitesController extends EventListenerBase<{
     const isOutgoing = !!message.pFlags.out;
     const entry: InviteEntry = {
       account: captureCallAccount(this.managers),
-      peerId: message.peerId,
-      mid: message.mid,
-      serverMsgId: getServerMessageId(message.mid),
+      peerId,
+      mid,
+      serverMsgId,
       conferenceId,
-      fromId: message.fromId,
+      fromId,
       date: message.date,
       participants: this.getParticipants(message),
       isOutgoing
@@ -166,7 +173,7 @@ export class ConferenceInvitesController extends EventListenerBase<{
   private getParticipants(message: Message.messageService) {
     const action = message.action as {other_participants?: Parameters<typeof getPeerId>[0][]};
     const participants: PeerId[] = [];
-    const add = (peerId: PeerId) => {
+    const add = (peerId: PeerId | undefined) => {
       if(peerId && peerId !== rootScope.myId && !participants.includes(peerId)) {
         participants.push(peerId);
       }
@@ -262,8 +269,7 @@ export class ConferenceInvitesController extends EventListenerBase<{
       return;
     }
 
-    // The server's `call_ring_timeout_ms` is not plumbed into tweb: the ringing window is the one the 1-on-1 path assumes.
-    if((entry.date * 1000 + CALL_REQUEST_TIMEOUT) < tsNow()) {
+    if((entry.date * 1000 + CALL_RING_TIMEOUT) < tsNow()) {
       this.log('ignoring a conference invitation that is too old', entry.serverMsgId);
       void this.declineIncoming(conferenceId);
       return;
@@ -297,7 +303,7 @@ export class ConferenceInvitesController extends EventListenerBase<{
       } else {
         this.ringWindowOver.add(instance);
       }
-    }, entry.date * 1000 + CALL_REQUEST_TIMEOUT - tsNow());
+    }, entry.date * 1000 + CALL_RING_TIMEOUT - tsNow());
 
     instance.addEventListener('state', (state) => {
       if(state !== CALL_STATE.CLOSED) {
@@ -325,10 +331,13 @@ export class ConferenceInvitesController extends EventListenerBase<{
     this.audioAsset.stop();
 
     // From the registry: `appImManager` imports the call UI, so importing it here would close a cycle. It owns the join policy; `confirmed` skips the "join this call?" prompt that pressing Accept already answered.
+    const account = instance.accountNumber && instance.managers && instance.myId !== undefined ?
+      getCallAccountOf({accountNumber: instance.accountNumber, managers: instance.managers, myId: instance.myId}) :
+      undefined;
     await hotReloadGuard.appImManager.joinConference({
       _: 'inputGroupCallInviteMessage',
       msg_id: instance.msgId
-    }, {confirmed: true, account: getCallAccountOf(instance)});
+    }, {confirmed: true, account});
   }
 
   /** One conference can be offered by several invite messages, to any of the signed-in accounts: declining it declines all of them, each through its own account */

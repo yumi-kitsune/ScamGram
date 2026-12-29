@@ -35,11 +35,11 @@ export function mountOverwatchAlert() {
     return label;
   };
 
-  let current: OverwatchAlert;
+  let current: OverwatchAlert | undefined;
   let lastCount: number;
-  let lastError: OverwatchReplyError;
+  let lastError: OverwatchReplyError | undefined;
   return {
-    show(alert: OverwatchAlert, count: number, busy: boolean, error: typeof lastError | undefined,
+    show(alert: OverwatchAlert, count: number, busy: boolean, error: OverwatchReplyError | undefined,
       onAddress: () => void, onDismiss: () => void) {
       if(!notice.isConnected) (doc.getElementById('page-chats') ?? root).append(notice);
       if(!sameOverwatchAlert(alert, current)) {

@@ -1,8 +1,10 @@
+import '@/tests/mocks/downloadStorage';
 import deferredPromise from '@helpers/cancellablePromise';
 import makeError from '@helpers/makeError';
 import noop from '@helpers/noop';
-import {ApiFileManager} from '@appManagers/apiFileManager';
 import MemoryWriter from '@lib/files/memoryWriter';
+
+import {ApiFileManager} from '@appManagers/apiFileManager';
 
 export default function makeDownloadingFileManager({cached, kept, ...overrides}: {
   cached?: Blob,
@@ -28,4 +30,13 @@ export default function makeDownloadingFileManager({cached, kept, ...overrides}:
   }, overrides);
 
   return manager;
+}
+
+export function fileBytes(size: number) {
+  const bytes = new Uint8Array(size);
+  for(let i = 0; i < size; ++i) {
+    bytes[i] = (i * 7 + (i >> 16)) & 0xff;
+  }
+
+  return bytes;
 }

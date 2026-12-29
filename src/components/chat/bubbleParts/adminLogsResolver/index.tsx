@@ -1,5 +1,6 @@
 import {Component, For, JSX, Show} from 'solid-js';
 import {makeDateFromTimestamp} from '@helpers/date/makeDateFromTimestamp';
+import wrapLeftToRight from '@helpers/dom/wrapLeftToRight';
 import formatDuration from '@helpers/formatDuration';
 import {I18nTsx} from '@helpers/solid/i18n';
 import {ChannelAdminLogEvent, ChannelAdminLogEventAction, ChatBannedRights, ForumTopic} from '@layer';
@@ -67,6 +68,10 @@ type MapCallbackArgs<Key extends ChannelAdminLogEventAction['_']> = {
 type MapCallback<Key extends ChannelAdminLogEventAction['_']> = (args: MapCallbackArgs<Key>) => MapCallbackResult;
 
 const defaultBubbleClass = 'can-have-tail has-fake-service is-forced-rounded';
+
+function makeParticipantArgs(makePeerTitle: RenderArgs['makePeerTitle'], peerId: PeerId, username: string) {
+  return [linkColor(makePeerTitle(peerId)), username ? linkColor(wrapLeftToRight(`@${username}`)) : ''];
+}
 
 function makeSimpleServiceEntry(
   key: LangPackKey,
@@ -234,15 +239,17 @@ function makeRankServiceEntry(
   const targetPeerId = action.user_id.toPeerId(false);
   const prevRank = action.prev_rank || '';
   const newRank = action.new_rank || '';
+  // `EventLogRankAdd` alone takes the new tag as its third argument
+  const ranks = key === 'EventLogRankAdd' ? [newRank] : [prevRank, newRank];
 
   return {
     type: 'service',
-    Content: () => i18n(key, [makePeerTitle(adminPeerId), makePeerTitle(targetPeerId), prevRank, newRank]),
+    Content: () => i18n(key, [makePeerTitle(adminPeerId), makePeerTitle(targetPeerId), ...ranks.map((rank) => <span dir="auto">{rank}</span> as HTMLElement)]),
     getCopyText: () => createTwoPeerCopyText(
       event.date,
       adminPeerId,
       targetPeerId,
-      (peerTitle, secondTitle) => I18n.format(key, true, [peerTitle, secondTitle, prevRank, newRank])
+      (peerTitle, secondTitle) => I18n.format(key, true, [peerTitle, secondTitle, ...ranks])
     )
   };
 }
@@ -378,7 +385,7 @@ const adminLogsMap: {[Key in ChannelAdminLogEventAction['_']]: MapCallback<Key>}
       type: 'default' as const,
       message: action.new_message,
       colorPeerId: peerId,
-      originalMessage: isMessage(action.prev_message) ? action.prev_message : null,
+      originalMessage: isMessage(action.prev_message) ? action.prev_message : undefined,
       ServiceContent: () => i18n(key, [makePeerTitle(peerId)]),
       getCopyText: () => createMessageWithPreviousCopyText(
         event.date,
@@ -422,7 +429,7 @@ const adminLogsMap: {[Key in ChannelAdminLogEventAction['_']]: MapCallback<Key>}
 
       const channel = apiManagerProxy.getChat(channelId);
 
-      const removeDefaultRights = (rights: ChatBannedRights.chatBannedRights) =>
+      const removeDefaultRights = (rights: ChatBannedRights.chatBannedRights | undefined) =>
         channel?._ === 'channel' && rights ?
           removeChatBannedRightsFromParticipant(channel, rights) :
           rights;
@@ -439,10 +446,10 @@ const adminLogsMap: {[Key in ChannelAdminLogEventAction['_']]: MapCallback<Key>}
 
       // yes, they need to be inversed here
       const removed = diff.new.map(key => participantRightsMap[key])
-      .filter(Boolean).map(key => i18n(key))
+      .filter((key): key is LangPackKey => !!key).map(key => i18n(key));
 
       const added = diff.old.map(key => participantRightsMap[key])
-      .filter(Boolean).map(key => i18n(key))
+      .filter((key): key is LangPackKey => !!key).map(key => i18n(key));
 
 
       return (
@@ -454,13 +461,13 @@ const adminLogsMap: {[Key in ChannelAdminLogEventAction['_']]: MapCallback<Key>}
             <Show when={isBanned}>
               <I18nTsx
                 key={username ? 'AdminLog.ParticipantBannedUsername' : 'AdminLog.ParticipantBanned'}
-                args={[linkColor(makePeerTitle(participantPeerId)), username ? linkColor(`@${username}`) : '']}
+                args={makeParticipantArgs(makePeerTitle, participantPeerId, username)}
               />
             </Show>
             <Show when={!isBanned}>
               <I18nTsx
                 key={username ? 'AdminLog.ParticipantPermissionsToggledUsername' : 'AdminLog.ParticipantPermissionsToggled'}
-                args={[linkColor(makePeerTitle(participantPeerId)), username ? linkColor(`@${username}`) : '']}
+                args={makeParticipantArgs(makePeerTitle, participantPeerId, username)}
               />
             </Show>
             <Show when={!isBanned}>
@@ -517,7 +524,7 @@ const adminLogsMap: {[Key in ChannelAdminLogEventAction['_']]: MapCallback<Key>}
           >
             <I18nTsx
               key={username ? 'AdminLog.AdminPermissionsChangedUsername' : 'AdminLog.AdminPermissionsChanged'}
-              args={[linkColor(makePeerTitle(participantPeerId)), username ? linkColor(`@${username}`) : '']}
+              args={makeParticipantArgs(makePeerTitle, participantPeerId, username)}
             />
             <Space amount='0.5rem' />
             <For each={added}>
@@ -560,10 +567,10 @@ const adminLogsMap: {[Key in ChannelAdminLogEventAction['_']]: MapCallback<Key>}
       const diff = diffFlags(action.prev_banned_rights?.pFlags, action.new_banned_rights?.pFlags);
 
       const added = diff.old.map(key => participantRightsMap[key])
-      .filter(Boolean).map(key => i18n(key))
+      .filter((key): key is LangPackKey => !!key).map(key => i18n(key));
 
       const removed = diff.new.map(key => participantRightsMap[key])
-      .filter(Boolean).map(key => i18n(key))
+      .filter((key): key is LangPackKey => !!key).map(key => i18n(key));
 
       return (
         <>
@@ -690,6 +697,7 @@ const adminLogsMap: {[Key in ChannelAdminLogEventAction['_']]: MapCallback<Key>}
     const pinned = !!action.new_topic;
     const key: LangPackKey = pinned ? 'AdminLog.TopicPinned' : 'AdminLog.TopicUnpinned';
     const topic = action.new_topic ? action.new_topic : action.prev_topic;
+    if(!topic) return null;
     return makeTopicServiceEntry(key, topic, peerId, event, makePeerTitle);
   },
   'channelAdminLogEventActionToggleAntiSpam': ({action, peerId, makePeerTitle, event}) =>

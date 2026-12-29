@@ -9,13 +9,14 @@ import type {ShortcutKey as PasscodeLockShortcutKey} from '@components/sidebarLe
 import {IS_MOBILE} from '@environment/userAgent';
 import getTimeFormat from '@helpers/getTimeFormat';
 import App from '@config/app';
+import {emptyOverwatch, type OverwatchState} from '@lib/scamGram/overwatchState';
 import {getAccentPresetsForBase} from '@config/themePresets';
 import {ColoredBrushType} from '@components/mediaEditor/context';
 import {FontKey} from '@components/mediaEditor/types';
 import type {BotConnectionReview} from '@appManagers/appBusinessManager';
 import type {UnconfirmedAuthorization} from '@appManagers/appAccountManager';
 import type {ContactsSortMode} from '@appManagers/utils/users/sortContacts';
-import {emptyOverwatch, type OverwatchState} from '@lib/scamGram/overwatchState';
+import type {AiChatStyle} from '@appManagers/utils/aiTones/aiChatStyle';
 
 // Use the first blue preset for factory Tinted so reset matches the picker, which omits a separate default swatch.
 const TINTED_DEFAULT_PRESET = getAccentPresetsForBase('baseThemeTinted')[0];
@@ -60,6 +61,9 @@ export type StateSettings = {
   distanceUnit: 'kilometers' | 'miles',
   temperatureUnit?: 'celsius' | 'fahrenheit',
   sendShortcut: 'enter' | 'ctrlEnter',
+  // * apart from `sendShortcut`, which says 'enter' on phones too, where Enter has always broken the line: on only when
+  // * the person has turned it on, as Android's "Send by Enter"
+  sendByEnterMobile?: boolean,
   animationsEnabled?: boolean, // ! DEPRECATED
   autoDownload: {
     contacts?: boolean, // ! DEPRECATED
@@ -129,12 +133,13 @@ export type StateSettings = {
     guestBotPrivacy: number,
     storyReactions: boolean,
     storyStealthReply: boolean,
-    walletGram: number
+    walletGram: number,
+    richPaste: boolean
   },
   playbackParams: ReturnType<AppMediaPlaybackController['getPlaybackParams']>,
   translations: {
     peers: {[peerId: PeerId]: string},
-    enabledPeers: {[peerId: PeerId]: boolean},
+    enabledPeers: {[peerId: PeerId]: boolean | undefined},
     enabled: boolean,
     showInMenu: boolean,
     doNotTranslate: TranslatableLanguageISO[]
@@ -239,11 +244,14 @@ export type State = {
   authState: AuthState,
   userId?: UserId,
   hiddenPinnedMessages: {[peerIdOrThreadKey: string]: number},
-  closedReplyKeyboards: {[historyStorageKey: string]: number},
+  closedReplyKeyboards: {[historyStorageKey: string]: number | undefined},
   droppedForceReplies: {[historyStorageKey: string]: number},
-  // * the AI editor's request made on every message a chat sends, by chat, topic or direct-message conversation
-  // * (getAiSendStyleKey), as a string (keepAiSendStyle). Not in the settings: a passcode does not encrypt those
+  // ! DEPRECATED: the server keeps a chat's request now (aiChatStyles). What a chat, topic or direct-message
+  // ! conversation kept here (`<account peer id>:<peer thread key>` → JSON) is carried over to it once
+  // ! (AiTonesManager.carryOverKeptStyles)
   aiSendStyles: {[chatKey: string]: string},
+  // * the AI editor's request made on every message a chat sends, as the server keeps it, by chat
+  aiChatStyles: {[peerId: PeerId]: AiChatStyle},
   hideChatJoinRequests: {[peerId: PeerId]: number},
   botConnectionReviews: BotConnectionReview[],
   notifySettings: {[k in GlobalNotifySettingsKey]?: PeerNotifySettings.peerNotifySettings},
@@ -255,7 +263,8 @@ export type State = {
   accountThemes: AccountThemes.accountThemes,
   shownUploadSpeedTimestamp?: number,
   birthdayContactsDismissedDayKey?: string,
-  dontShowPaidMessageWarningFor: PeerId[],
+  // the price per message up to which the user asked not to be asked again
+  trustedPaidMessagePrices: {[peerId: PeerId]: number},
   ageVerification?: {
     date: string,
     layer: number,
@@ -272,7 +281,7 @@ export type CommonState = {
   settings: StateSettings
 };
 
-export const DEFAULT_THEME: Theme = {
+export const DEFAULT_THEME: Theme & {settings: ThemeSettings[]} = {
   _: 'theme',
   access_hash: '',
   id: '',
@@ -289,7 +298,7 @@ export const DEFAULT_THEME: Theme = {
         pattern: true
       },
       access_hash: '',
-      document: undefined,
+      document: undefined as unknown as WallPaper.wallPaper['document'],
       id: '',
       slug: 'pattern',
       settings: {
@@ -316,7 +325,7 @@ export const DEFAULT_THEME: Theme = {
         dark: true
       },
       access_hash: '',
-      document: undefined,
+      document: undefined as unknown as WallPaper.wallPaper['document'],
       id: '',
       slug: 'pattern',
       settings: {
@@ -343,7 +352,7 @@ export const DEFAULT_THEME: Theme = {
         dark: true
       },
       access_hash: '',
-      document: undefined,
+      document: undefined as unknown as WallPaper.wallPaper['document'],
       id: '',
       slug: 'pattern',
       settings: {
@@ -372,7 +381,7 @@ export const DEFAULT_THEME: Theme = {
         pattern: true
       },
       access_hash: '',
-      document: undefined,
+      document: undefined as unknown as WallPaper.wallPaper['document'],
       id: '',
       slug: 'pattern',
       settings: {
@@ -532,7 +541,8 @@ export const SETTINGS_INIT: StateSettings = {
     guestBotPrivacy: 0,
     storyReactions: false,
     storyStealthReply: false,
-    walletGram: 0
+    walletGram: 0,
+    richPaste: false
   },
   translations: {
     peers: {},
@@ -607,6 +617,7 @@ export const STATE_INIT: State = {
   closedReplyKeyboards: {},
   droppedForceReplies: {},
   aiSendStyles: {},
+  aiChatStyles: {},
   hideChatJoinRequests: {},
   botConnectionReviews: [],
   notifySettings: {},
@@ -617,7 +628,7 @@ export const STATE_INIT: State = {
   appConfig: {} as any,
   accountThemes: {} as any,
   birthdayContactsDismissedDayKey: undefined,
-  dontShowPaidMessageWarningFor: [],
+  trustedPaidMessagePrices: {},
   accountContentSettings: {} as any,
   unconfirmedAuthorizations: [],
   currentAuthorizationDate: 0

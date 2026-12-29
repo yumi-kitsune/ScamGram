@@ -1,4 +1,5 @@
-import '@/tests/mocks/chatInputIntegrationUi';
+// @vitest-environment ./src/tests/domEnv.ts
+import '@/tests/mocks/appImManagerUi';
 import {AppImManager} from '@lib/appImManager';
 import makeSilentLogger from '@/tests/helpers/silentLogger';
 
@@ -26,4 +27,15 @@ test('Saved Messages filtered by a tag keeps no position, and reads none', () =>
   AppImManager.prototype.saveChatPosition.call(host, chat);
   expect(getScrollPosition).not.toHaveBeenCalled();
   expect(host.chatPositions['10']).toBeUndefined();
+});
+
+test('a thread of a channel\'s direct messages opens at its end, and leaves the place of the list of all of them', () => {
+  const {host, chat} = makeHost();
+  const all = Object.assign(chat, {type: 'chat', peerId: -10});
+  const thread = {...all, monoforumThreadId: 7};
+  AppImManager.prototype.saveChatPosition.call(host, all);
+  AppImManager.prototype.saveChatPosition.call(host, thread);
+
+  expect(AppImManager.prototype.getChatSavedPosition.call(host, all)).toEqual(expect.objectContaining(POSITION));
+  expect(AppImManager.prototype.getChatSavedPosition.call(host, thread)).toBeUndefined();
 });

@@ -46,7 +46,7 @@ export function attachContextMenuListener({
     event.preventDefault();
     event.stopPropagation();
     const rect = target.getBoundingClientRect();
-    const win = target.ownerDocument.defaultView;
+    const win = target.ownerDocument.defaultView || window;
     target.dispatchEvent(new win.MouseEvent('contextmenu', {
       bubbles: true,
       cancelable: true,
@@ -62,9 +62,12 @@ export function attachContextMenuListener({
     }, listenerOptions);
     let timeout: number;
 
-    const options: EventListenerOptions = {
+    // None of these cancels its event (the hold cancels the `touchend`), and one that may would hold every scroll begun here
+    // until the main thread answers.
+    const options: AddEventListenerOptions = {
       ...(listenerOptions || {}),
-      capture: true
+      capture: true,
+      passive: true
     };
 
     // * timed in the window the element is in (a Document PiP one), whose timers its touches go with
@@ -103,7 +106,7 @@ export function attachContextMenuListener({
           add('touchend', cancelEvent, {once: true});
         }
       }, TOUCH_HOLD_DURATION);
-    }, listenerOptions);
+    }, {...listenerOptions, passive: true});
   } else {
     add('contextmenu', IS_TOUCH_SUPPORTED ? (e: any) => {
       callback(e);

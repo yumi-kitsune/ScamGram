@@ -15,7 +15,9 @@ import getDeepProperty from '@helpers/object/getDeepProperty';
 
 export type ResetStoragesPromise = CancellablePromise<{
   storages: Map<keyof StoragesResults, (PeerId | UserId | ChatId)[]>,
-  callback: () => Promise<void>
+  callback: () => Promise<void>,
+  /** The state could not be read, and whose the storages are with it */
+  unreadable?: boolean
 }>;
 
 export default class AppStateManager {
@@ -23,9 +25,9 @@ export default class AppStateManager {
   public readonly storage: StateStorage;
 
   // ! for mtproto worker use only
-  public newVersion: string;
-  public oldVersion: string;
-  public userId: UserId;
+  public newVersion: string | undefined;
+  public oldVersion: string | undefined;
+  public userId: UserId | undefined;
 
   public onSettingsUpdate: (value: StateSettings) => void;
 
@@ -46,7 +48,7 @@ export default class AppStateManager {
     setDeepProperty(this.state, key, value);
 
     const [first, ...path] = splitDeepPath(key) as [keyof State, ...string[]];
-    if(first === 'settings') {
+    if(first === 'settings' && this.state.settings) {
       rootScope.dispatchEvent('settings_updated', {key, value, settings: this.state.settings, writtenElsewhere: isWrittenElsewhere});
     }
 

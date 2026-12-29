@@ -1,3 +1,5 @@
+import {KEPT_IN_MEMORY} from '@helpers/canvas/onCanvasRestored';
+
 let outCanvas: HTMLCanvasElement,
   outContext: CanvasRenderingContext2D,
   srcCanvas: HTMLCanvasElement,
@@ -6,16 +8,16 @@ let outCanvas: HTMLCanvasElement,
 export default function computeLockColor(source: HTMLCanvasElement | ImageBitmap, dpr?: number) {
   if(!outCanvas) {
     outCanvas = document.createElement('canvas');
-    outContext = outCanvas.getContext('2d');
+    outContext = outCanvas.getContext('2d', KEPT_IN_MEMORY)!;
   }
 
   let context: CanvasRenderingContext2D;
   if(source instanceof HTMLCanvasElement) {
-    context = source.getContext('2d');
+    context = source.getContext('2d')!;
   } else {
     if(!srcCanvas) {
       srcCanvas = document.createElement('canvas');
-      srcContext = srcCanvas.getContext('2d');
+      srcContext = srcCanvas.getContext('2d', KEPT_IN_MEMORY)!;
     }
 
     srcCanvas.width = source.width;

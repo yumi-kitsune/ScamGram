@@ -1,6 +1,6 @@
 import {IS_CHROMIUM} from '@environment/userAgent';
-import deferredPromise from '@helpers/cancellablePromise';
 import noop from '@helpers/noop';
+import {hotEffect} from '@helpers/hotModule';
 import deepEqual from '@helpers/object/deepEqual';
 import onMediaLoad from '@helpers/onMediaLoad';
 import safePlay from '@helpers/dom/safePlay';
@@ -46,38 +46,26 @@ export async function testVideoLeak(
 export default async function handleVideoLeak(
   video: HTMLVideoElement,
   loadPromise?: Promise<any>
-) {
+): Promise<void> {
   if(!USE_FIX) {
     return loadPromise;
   }
 
-  const bindPromise = (promise: Promise<any>) => {
-    promise.then(
-      deferred.resolve.bind(deferred),
-      deferred.reject.bind(deferred)
-    );
-  };
-
-  const onTimeUpdate = () => bindPromise(testVideoLeak(video));
-
-  const deferred = deferredPromise<void>();
   try {
     await loadPromise;
-  } catch(err) {
-    onTimeUpdate();
-    return;
+  } catch{
+    return testVideoLeak(video);
   }
 
   if(
     video.getVideoPlaybackQuality().totalVideoFrames ||
     video.readyState > video.HAVE_METADATA // * video can lose metadata on timeupdate if has no next chunk
   ) {
-    deferred.resolve();
     return;
   }
 
-  video.addEventListener('timeupdate', onTimeUpdate, {once: true});
-  return deferred;
+  await new Promise<void>((resolve) => video.addEventListener('timeupdate', () => resolve(), {once: true}));
+  return testVideoLeak(video);
 }
 
 const eventsOrder = [
@@ -150,4 +138,4 @@ export function attachVideoLeakListeners(element: HTMLElement | Document) {
   };
 }
 
-attachVideoLeakListeners(document);
+hotEffect(import.meta.hot, () => attachVideoLeakListeners(document) ?? noop);

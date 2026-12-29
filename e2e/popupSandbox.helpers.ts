@@ -19,7 +19,7 @@ declare global {
       unhandled(): ManagerCall[]
     };
     /** Where `openStory` (or any work started the same way) parks the outcome for `waitForPageOutcome`. */
-    popupSandboxOutcome: {error: string} | undefined;
+    popupSandboxOutcome: {error: string | null} | undefined;
     /** What `addFullScreenTarget` puts in full screen, and what has been in full screen since, `none` for leaving it */
     fullScreenTarget: HTMLElement;
     fullScreenEntries: string[];
@@ -27,6 +27,62 @@ declare global {
 }
 
 const OPEN_TIMEOUT = 30_000;
+
+const SWEEP_TRANSACTION_REPS = new Set([
+  'transaction/stars/media',
+  'transaction/gram/media',
+  'transaction/stars/reaction',
+  'transaction/stars/upgrade',
+  'transaction/history-stars-self',
+  'transaction/history-gram-channel',
+  'transaction/subscription-minute',
+  'transaction/subscription-list'
+]);
+
+const SWEEP_WALLET_REPS = new Set([
+  'wallet/main',
+  'wallet/profileCard',
+  'wallet/earnings',
+  'wallet/empty',
+  'wallet/receiveAddress',
+  'wallet/recipient',
+  'wallet/sendToUser',
+  'wallet/transaction/chat',
+  'wallet/amount',
+  'wallet/confirm',
+  'wallet/collectibles',
+  'wallet/collectible',
+  'wallet/vault/create',
+  'wallet/backup/phrase',
+  'wallet/tonConnect/connect'
+]);
+
+/**
+ * Keeps every normal story and a diverse representative sample of the combinatorial `transaction/*`
+ * and `wallet/*` sub-state suites; pass `FULL_SWEEP=1` to walk every single story.
+ */
+export function selectSweepStories<T extends string | {id: string}>(stories: T[], full = !!process.env.FULL_SWEEP): T[] {
+  if(full) return stories;
+  return stories.filter((story) => {
+    const id = typeof story === 'string' ? story : story.id;
+    if(id.startsWith('transaction/')) return SWEEP_TRANSACTION_REPS.has(id);
+    if(id.startsWith('wallet/')) return SWEEP_WALLET_REPS.has(id);
+    return true;
+  });
+}
+
+export function trackBrowserErrors(page: Page) {
+  const pageErrors: string[] = [];
+  const renderErrors: string[] = [];
+  page.on('pageerror', (error) => pageErrors.push(error.stack || error.message || String(error)));
+  // Our Solid fork reports render failures separately from window.onerror.
+  page.on('console', (message) => {
+    if(message.type() === 'error' && message.text().startsWith('solid error')) {
+      renderErrors.push(message.text().split('\n')[0]);
+    }
+  });
+  return {pageErrors, renderErrors};
+}
 
 /** One part of a story sweep split to run in parallel: every Nth story, so the heavy groups (transactions, calls) spread over all of them. */
 export function takeStoryPart<T>(stories: T[], part: number, parts: number) {
@@ -51,9 +107,10 @@ export function nextFrames(page: Page) {
 }
 
 export function popupSettled(page: Page, selector = '.popup') {
-  return page.waitForFunction((selector) => document.querySelector(selector)
-  .getAnimations({subtree: true})
-  .every((animation) => animation.playState !== 'running'), selector);
+  return page.waitForFunction((selector) => {
+    const popup = document.querySelector(selector);
+    return !!popup && popup.getAnimations({subtree: true}).every((animation) => animation.playState !== 'running');
+  }, selector);
 }
 
 /**
@@ -73,15 +130,17 @@ export async function withoutWebGL(page: Page) {
   });
 }
 
-export async function preparePopupSandbox(page: Page, keepPanel = true, {a11y = false}: {a11y?: boolean} = {}) {
-  await page.goto(a11y ? '/?popups=1&a11y=1' : '/?popups=1');
-  await page.waitForFunction(() => !!window.popupSandbox, null, {timeout: 30_000});
+export async function waitForPopupSandbox(page: Page, keepPanel: boolean, timeout: number) {
+  await page.waitForFunction(() => !!window.popupSandbox, null, {timeout});
   await page.evaluate(() => window.popupSandbox.ready());
   // The panel is a third of the window wide and popups are centred under it, so anything that measures or photographs a popup sees the panel instead.
-  if(!keepPanel) {
-    await page.evaluate(() => window.popupSandbox.hide());
-    await page.waitForTimeout(300);
-  }
+  if(!keepPanel) await page.evaluate(() => window.popupSandbox.hide());
+}
+
+export async function preparePopupSandbox(page: Page, keepPanel = true, {a11y = false, timeout = 30_000, baseURL = ''}: {a11y?: boolean, timeout?: number, baseURL?: string} = {}) {
+  await page.goto(baseURL + (a11y ? '/?popups=1&a11y=1' : '/?popups=1'));
+  await waitForPopupSandbox(page, keepPanel, timeout);
+  if(!keepPanel) await page.waitForTimeout(300);
 }
 
 /**
@@ -93,7 +152,7 @@ export async function preparePopupSandbox(page: Page, keepPanel = true, {a11y = 
  * So the work starts from a synchronous evaluate that parks the outcome on the page, polled with short synchronous
  * evaluates that never leave a pending promise with the debugger.
  */
-export async function openStory(page: Page, id: string): Promise<string> {
+export async function openStory(page: Page, id: string): Promise<string | null> {
   await page.evaluate((storyId) => {
     window.popupSandboxOutcome = undefined;
     window.popupSandbox.open(storyId).then(
@@ -120,7 +179,7 @@ export function setServerTimeOffset(page: Page, offset: number) {
 }
 
 /** The message the work a synchronous evaluate started threw with, or null, once it parked its outcome in `window.popupSandboxOutcome`. */
-export async function waitForPageOutcome(page: Page, timeout = OPEN_TIMEOUT): Promise<string> {
+export async function waitForPageOutcome(page: Page, timeout = OPEN_TIMEOUT): Promise<string | null> {
   const deadline = Date.now() + timeout;
   for(;;) {
     const outcome = await page.evaluate(() => window.popupSandboxOutcome);
@@ -132,7 +191,7 @@ export async function waitForPageOutcome(page: Page, timeout = OPEN_TIMEOUT): Pr
 
 export function countPaintedPixels(canvas: Locator) {
   return canvas.evaluate((canvas: HTMLCanvasElement) => {
-    const {data} = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+    const {data} = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
     let painted = 0;
     for(let i = 3; i < data.length; i += 4) if(data[i]) ++painted;
     return painted;
@@ -165,13 +224,28 @@ export async function closeStory(page: Page, story: Pick<Story, 'surface'>, {tim
   return true;
 }
 
-export async function openNewMediaStory(page: Page, id: string, {a11y = false}: {a11y?: boolean} = {}) {
-  await preparePopupSandbox(page, false, {a11y});
+export async function openNewMediaPopup(page: Page, id: string) {
   expect(await openStory(page, id)).toBeNull();
   const popup = page.locator('.popup-new-media.active');
   await expect(popup).toBeVisible();
   await popupSettled(page, '.popup-new-media.active');
   return popup;
+}
+
+export async function openNewMediaStory(page: Page, id: string, {a11y = false}: {a11y?: boolean} = {}) {
+  await preparePopupSandbox(page, false, {a11y});
+  return openNewMediaPopup(page, id);
+}
+
+/** A picture put into the open attachment popup */
+export function addPicture(page: Page, width: number, height: number, name: string) {
+  return page.evaluate(async([width, height, name]) => {
+    const [{getCurrentNewMediaPopup}, {makeSandboxPicture}] = await Promise.all([
+      window.e2eImport('/src/components/popups/newMedia.tsx'),
+      window.e2eImport('/src/components/popupSandbox/stories/misc.ts')
+    ]);
+    getCurrentNewMediaPopup().addFiles([await makeSandboxPicture(width, height, name)]);
+  }, [width, height, name] as const);
 }
 
 /**
@@ -184,7 +258,8 @@ export async function sendGrouped(page: Page, count: number, press: () => Promis
   return getSentGroups(page, count);
 }
 
-export const ANIMATION_GIF_PATH = resolve(__dirname, '../src/tests/fixtures/ephemeralBot/media/animation.gif');
+// from the working directory: scripts/ui-check.mjs loads this file as a module, which has no __dirname
+export const ANIMATION_GIF_PATH = resolve('src/tests/fixtures/ephemeralBot/media/animation.gif');
 
 export async function putBehindPrice(page: Page, popup: Locator) {
   await popup.locator('.btn-menu-toggle').click();
@@ -206,7 +281,6 @@ export async function createTouchDispatcher(page: Page) {
 }
 
 export async function openMediaEditor(page: Page, story = 'newMedia') {
-  page.setDefaultTimeout(30_000);
   await preparePopupSandbox(page, true, {a11y: true});
   expect(await openStory(page, story)).toBeNull();
   const actions = page.getByRole('button', {name: 'Media actions', exact: true});
@@ -254,6 +328,7 @@ export function parseColor(value: string) {
   const srgb = value.match(/color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)(?: \/ ([\d.]+))?\)/);
   if(srgb) return [+srgb[1], +srgb[2], +srgb[3], srgb[4] === undefined ? 1 : +srgb[4]];
   const rgb = value.match(/rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/);
+  if(!rgb) throw new Error(`Unsupported color: ${value}`);
   return [+rgb[1] / 255, +rgb[2] / 255, +rgb[3] / 255, rgb[4] === undefined ? 1 : +rgb[4]];
 }
 

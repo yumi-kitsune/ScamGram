@@ -16,6 +16,7 @@ import classNames from '@helpers/string/classNames';
 import {formatNanoton, parseNanotonFromDecimal} from '@helpers/paymentsWrapCurrencyAmount';
 import {bindActiveWindowListener, getAppWindow} from '@helpers/appWindow';
 import isDocumentRTL from '@helpers/dom/isDocumentRTL';
+import isImeKeyEvent from '@helpers/dom/isImeKeyEvent';
 import Currencies from '@config/currencies';
 import getPeerTitle from '@components/wrappers/getPeerTitle';
 import {AvatarNewTsx} from '@components/avatarNew';
@@ -103,11 +104,12 @@ function computedStyle(element: HTMLElement) {
 function chipAvatarImage(slot: HTMLElement): CanvasImageSource {
   const img = slot.querySelector('img');
   if(img) return img;
-  const avatar = slot.firstElementChild as HTMLElement;
+  const avatar = slot.firstElementChild as HTMLElement | null;
   const size = 72;
   const canvas = slot.ownerDocument.createElement('canvas');
   canvas.width = canvas.height = size;
   const g = canvas.getContext('2d');
+  if(!g) return canvas;
   const style = avatar && computedStyle(avatar);
   const top = style?.getPropertyValue('--color-top').trim() || '#ffcd6a';
   const bottom = style?.getPropertyValue('--color-bottom').trim() || '#ffa85c';
@@ -116,10 +118,10 @@ function chipAvatarImage(slot: HTMLElement): CanvasImageSource {
   gradient.addColorStop(1, bottom);
   g.fillStyle = gradient;
   g.fillRect(0, 0, size, size);
-  const initials = avatar?.textContent.trim();
-  if(initials) {
+  const initials = avatar?.textContent?.trim();
+  if(initials && style) {
     g.fillStyle = '#fff';
-    g.font = `500 ${size * 0.4}px ${style.fontFamily}`;
+    g.font = `${style.fontWeight} ${size * 0.4}px ${style.fontFamily}`;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.fillText(initials, size / 2, size / 2 + 1);
@@ -181,13 +183,14 @@ export default function WalletAmountScreen(props: {
   const motion = animated && liteMode.isAvailable('motion');
   const amountTextId = createUniqueId();
 
-  let root: HTMLDivElement, chip: HTMLDivElement, avatarSlot: HTMLElement, nameEl: HTMLSpanElement,
-    nickEl: HTMLSpanElement, addressEl: HTMLElement, matrixCanvas: HTMLCanvasElement, line: HTMLDivElement,
-    symbolBox: HTMLSpanElement, slot: HTMLSpanElement, symbolEl: HTMLSpanElement, valueEl: HTMLSpanElement,
-    digitsEl: HTMLSpanElement, caret: HTMLSpanElement, codeEl: HTMLSpanElement, input: HTMLInputElement,
-    pillTextEl: HTMLSpanElement, arrows: HTMLSpanElement, layer: HTMLDivElement, glow: HTMLDivElement,
-    ring: HTMLDivElement, gemCanvas: HTMLCanvasElement, probeGram: HTMLSpanElement, probeFiat: HTMLSpanElement,
-    probeMuted: HTMLSpanElement, summary: HTMLDivElement, sendButton: HTMLButtonElement, amountBlock: HTMLDivElement;
+  let root!: HTMLDivElement, chip!: HTMLDivElement, avatarSlot!: HTMLElement, nameEl!: HTMLSpanElement,
+    nickEl!: HTMLSpanElement, addressEl!: HTMLElement, matrixCanvas!: HTMLCanvasElement, line!: HTMLDivElement,
+    symbolBox!: HTMLSpanElement, slot!: HTMLSpanElement, symbolEl!: HTMLSpanElement, valueEl!: HTMLSpanElement,
+    digitsEl!: HTMLSpanElement, caret!: HTMLSpanElement, codeEl!: HTMLSpanElement, input!: HTMLInputElement,
+    pillTextEl!: HTMLSpanElement, arrows!: HTMLSpanElement, layer!: HTMLDivElement, glow!: HTMLDivElement,
+    ring!: HTMLDivElement, gemCanvas!: HTMLCanvasElement, probeGram!: HTMLSpanElement, probeFiat!: HTMLSpanElement,
+    probeMuted!: HTMLSpanElement, summary!: HTMLDivElement, sendButton: HTMLButtonElement | undefined,
+    amountBlock!: HTMLDivElement;
 
   const [fiatMode, setFiatMode] = createSignal(false);
   const [nanos, setNanos] = createSignal('0');
@@ -209,15 +212,15 @@ export default function WalletAmountScreen(props: {
   const [amountText, setAmountText] = createSignal('');
   const [hasScene, setHasScene] = createSignal(false);
 
-  let digits: Digits, codeRoll: RollText, pillRoll: RollText, matrix: MatrixChip, scene: AmountScene;
-  let intro: AmountIntroClock;
-  let commentField: WalletCommentFieldHandle;
-  let entry = new AmountEntry('0', null, GRAM_DECIMALS);
+  let digits: Digits, codeRoll: RollText, pillRoll: RollText, matrix: MatrixChip, scene: AmountScene | undefined;
+  let intro: AmountIntroClock | undefined;
+  let commentField: WalletCommentFieldHandle | undefined;
+  let entry = new AmountEntry('0', undefined, GRAM_DECIMALS);
   let converted = false;
-  let pillShown: RollSegment[];
+  let pillShown: RollSegment[] | undefined;
   let opened = false, matrixPlaying = false, matrixPlayed = !motion, arming = false, disposed = false;
   let introReflect = 1;
-  let caretTimer: number, feeTimer: number, armTimer: number, feeRevision = 0;
+  let caretTimer: number | undefined, feeTimer: number | undefined, armTimer: number | undefined, feeRevision = 0;
 
   const status = () => store.status();
   const balanceKnown = () => status().presence === 'ready' && !!status().state;
@@ -293,7 +296,7 @@ export default function WalletAmountScreen(props: {
     setTitle(recipient.domain || I18n.format('WalletGramWalletAddress', true));
   }
 
-  let encryptionCheck: Promise<boolean>;
+  let encryptionCheck: Promise<boolean> | undefined;
   const checkEncryption = () => {
     encryptionCheck ??= canEncryptCommentTo(store, recipient);
     encryptionCheck.then((value) => {
@@ -321,7 +324,7 @@ export default function WalletAmountScreen(props: {
   const showRecipientInfo = async() => {
     if(busy()) return;
     const {default: confirmationPopup} = await import('@components/confirmationPopup');
-    let handle: PopupPeerHandle;
+    let handle: PopupPeerHandle | undefined;
     const then = (action: () => void) => () => {
       handle?.hide();
       action();
@@ -445,7 +448,7 @@ export default function WalletAmountScreen(props: {
   const typeDigit = (d: string) => {
     if(converted) {
       converted = false;
-      entry = new AmountEntry(d, null, maxFraction());
+      entry = new AmountEntry(d, undefined, maxFraction());
     } else if(!entry.acceptsDigit) {
       return refuse();
     } else {
@@ -472,7 +475,7 @@ export default function WalletAmountScreen(props: {
 
   const typeText = (text: string) => {
     const typedText = parseTypedAmount(text);
-    const next = typedText !== null && (converted ? new AmountEntry('0', null, maxFraction()) : entry).typed(typedText);
+    const next = typedText !== null && (converted ? new AmountEntry('0', undefined, maxFraction()) : entry).typed(typedText);
     if(!next) return refuse();
     converted = false;
     entry = next;
@@ -531,7 +534,8 @@ export default function WalletAmountScreen(props: {
   };
 
   const finalDraft = (): WalletSendDraft => {
-    const fee = quotedFee()?.nanos || (lastFee()?.key === commentKey() ? lastFee().nanos : undefined);
+    const last = lastFee();
+    const fee = quotedFee()?.nanos || (last?.key === commentKey() ? last.nanos : undefined);
     return {...makeDraft(), gasless: gaslessRule() ? free() : undefined, fee};
   };
 
@@ -619,7 +623,11 @@ export default function WalletAmountScreen(props: {
       const params: WalletConfirmParams = {
         ...finalDraft(),
         canEncrypt: canEncrypt(),
-        openChat: props.params.openChat && !props.params.fromChat
+        openChat: props.params.openChat && !props.params.fromChat,
+        onComment: (text, isPublic) => {
+          setComment(text);
+          setMakePublic(isPublic);
+        }
       };
       wallet.router.push('confirm', params);
       return;
@@ -647,23 +655,30 @@ export default function WalletAmountScreen(props: {
   const handle = (kind: 'digit' | 'point' | 'text' | 'erase' | 'send', data?: string) => {
     if(!opened || busy() || arming) return;
     intro?.fastForward(clock.now());
-    if(kind === 'digit') typeDigit(data);
-    else if(kind === 'point') typePoint();
-    else if(kind === 'text') typeText(data);
-    else if(kind === 'erase') erase();
-    else if(popup.pressHold?.take() !== false) commit();
+    if(kind === 'digit') {
+      if(data !== undefined) typeDigit(data);
+    } else if(kind === 'point') {
+      typePoint();
+    } else if(kind === 'text') {
+      if(data !== undefined) typeText(data);
+    } else if(kind === 'erase') {
+      erase();
+    } else if(popup.pressHold?.take() !== false) {
+      commit();
+    }
   };
 
-  createEffect(on([feeKey, gaslessRule, balanceKnown, balance], () => {
+  createEffect(on([feeKey, gaslessRule, balanceKnown, balance, () => props.active()], () => {
     clearTimeout(feeTimer);
     const revision = ++feeRevision;
-    if(!gaslessRule() || !balanceKnown() || !hasAmount() || exceedsBalance() || tooSmall() || (free() && !sendAll())) {
+    // * the engine quotes one transfer at a time: a quote from here would cancel the confirmation's
+    if(!props.active() || !gaslessRule() || !balanceKnown() || !hasAmount() || exceedsBalance() || tooSmall() || (free() && !sendAll())) {
       return;
     }
 
     const key = feeKey(), lastKey = commentKey();
     feeTimer = window.setTimeout(async() => {
-      const quoted = await quoteFee(store, makeDraft()).then((value) => String(value), (): string => undefined);
+      const quoted = await quoteFee(store, makeDraft()).then((value) => String(value), (): string | undefined => undefined);
       if(revision !== feeRevision || disposed) return;
       setFeeQuote({key, nanos: quoted});
       if(quoted) setLastFee({key: lastKey, nanos: quoted});
@@ -681,7 +696,7 @@ export default function WalletAmountScreen(props: {
     renderPill();
   }, {defer: true}));
 
-  const applyIntro = (frame: AmountIntroFrame) => {
+  const applyIntro = (frame: AmountIntroFrame | null) => {
     if(!frame) {
       intro = undefined;
       scene?.setOpening(null);
@@ -733,7 +748,7 @@ export default function WalletAmountScreen(props: {
 
   const openNow = () => {
     opened = true;
-    entry = props.params.nanograms ? gramEntry(props.params.nanograms) : new AmountEntry('0', null, GRAM_DECIMALS);
+    entry = props.params.nanograms ? gramEntry(props.params.nanograms) : new AmountEntry('0', undefined, GRAM_DECIMALS);
     converted = false;
     scene?.setGramMode(true);
     scene?.open();
@@ -1122,5 +1137,5 @@ export default function WalletAmountScreen(props: {
 }
 
 function isImeOrRepeat(e: KeyboardEvent) {
-  return e.isComposing || e.keyCode === 229 || e.repeat;
+  return isImeKeyEvent(e) || e.repeat;
 }

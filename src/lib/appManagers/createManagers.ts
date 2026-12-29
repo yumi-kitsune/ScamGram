@@ -38,6 +38,8 @@ import {TimeManager} from '@lib/mtproto/timeManager';
 import {AppStoragesManager} from '@appManagers/appStoragesManager';
 import cryptoMessagePort from '@lib/crypto/cryptoMessagePort';
 import AppStateManager from '@appManagers/appStateManager';
+import {watchScamContacts} from '@lib/scamGram/firstContact';
+import {createOverwatchManager} from '@lib/scamGram/overwatchState';
 import filterUnique from '@helpers/array/filterUnique';
 import AppWebDocsManager from '@appManagers/appWebDocsManager';
 import AppPaymentsManager from '@appManagers/appPaymentsManager';
@@ -66,14 +68,19 @@ import AppAccountManager from '@appManagers/appAccountManager';
 import {AiTonesManager} from '@lib/appManagers/aiTonesManager';
 import AppTranscriptionModelsManager from '@appManagers/appTranscriptionModelsManager';
 import AppWalletManager from '@appManagers/appWalletManager';
-import {watchScamContacts} from '@lib/scamGram/firstContact';
-import {createOverwatchManager} from '@lib/scamGram/overwatchState';
 
 export function constructManagers(
   appStoragesManager: AppStoragesManager,
   stateManager: AppStateManager,
   accountNumber: ActiveAccountNumber
 ) {
+  const dcConfigurator = new DcConfigurator;
+  const timeManager = new TimeManager;
+  const authorizer = new Authorizer({
+    timeManager,
+    dcConfigurator
+  });
+
   const managers = {
     appPeersManager: new AppPeersManager,
     appChatsManager: new AppChatsManager,
@@ -109,9 +116,9 @@ export function constructManagers(
     thumbsStorage: new ThumbsStorage,
     networkerFactory: new NetworkerFactory,
     rootScope: new RootScope,
-    authorizer: undefined as Authorizer,
-    dcConfigurator: new DcConfigurator,
-    timeManager: new TimeManager,
+    authorizer,
+    dcConfigurator,
+    timeManager,
     appStoragesManager: appStoragesManager,
     appStateManager: stateManager,
     scamGramOverwatch: createOverwatchManager(stateManager, accountNumber),
@@ -142,11 +149,6 @@ export function constructManagers(
     appWalletManager: new AppWalletManager
   };
 
-  managers.authorizer = new Authorizer({
-    timeManager: managers.timeManager,
-    dcConfigurator: managers.dcConfigurator
-  });
-
   type T = typeof managers;
 
   for(const name in managers) {
@@ -157,7 +159,7 @@ export function constructManagers(
 
     if(manager.setManagersAndAccountNumber) {
       manager.setManagersAndAccountNumber(managers as any, accountNumber);
-      delete manager.setManagersAndAccountNumber;
+      delete (manager as Partial<AppManager>).setManagersAndAccountNumber;
     }
 
     // @ts-ignore
@@ -171,7 +173,7 @@ export function constructManagers(
 
 export type Managers = ReturnType<typeof constructManagers>;
 
-export function startManagers(managers: Managers, userId: UserId) {
+export function startManagers(managers: Managers, userId: UserId | undefined) {
   type T = Managers;
   const promises: Array<Promise<(() => void) | void> | void>[] = [];
   let names = Object.keys(managers) as (keyof T)[];
@@ -207,7 +209,7 @@ export default function createManagers(
   appStoragesManager: AppStoragesManager,
   stateManager: AppStateManager,
   accountNumber: ActiveAccountNumber,
-  userId: UserId
+  userId: UserId | undefined
 ) {
   return startManagers(constructManagers(appStoragesManager, stateManager, accountNumber), userId);
 }

@@ -25,15 +25,16 @@ import type {AppManagers} from '@lib/managers';
 import shareUrlToPeers from '@components/popups/shareUrl';
 import {showCallAccount} from '@lib/calls/callAccount';
 import rootScope from '@lib/rootScope';
+import {hotHost, hotReload} from '@helpers/hotModule';
 
 const REJOIN_INTERVAL = 15000;
 
 export type RtmpShareUrl = string | (() => Promise<string>);
 
 export class AppMediaViewerRtmp extends AppMediaViewerBase<never, 'forward', never> {
-  static activeInstance: AppMediaViewerRtmp;
+  static activeInstance: AppMediaViewerRtmp | undefined;
   static previousPeerId: PeerId = NULL_PEER_ID;
-  static previousCapture: string;
+  static previousCapture: string | undefined;
   private static closeCaptureGeneration = 0;
 
   private peerId: PeerId;
@@ -41,7 +42,7 @@ export class AppMediaViewerRtmp extends AppMediaViewerBase<never, 'forward', nev
   private closePromise?: Promise<void>;
   private listenerSetter = new ListenerSetter();
   private retryTimeout?: number;
-  private retryTempId?: number;
+  private retryTempId = 0;
   private rejoinInterval?: number;
 
   private preloaderRtmp: ProgressivePreloader;
@@ -49,7 +50,7 @@ export class AppMediaViewerRtmp extends AppMediaViewerBase<never, 'forward', nev
 
   private hasShareMenu = false;
 
-  constructor(private shareUrl: RtmpShareUrl) {
+  constructor(private shareUrl?: RtmpShareUrl) {
     super(new ListLoader({
       loadMore: async() => {
         return {
@@ -77,6 +78,11 @@ export class AppMediaViewerRtmp extends AppMediaViewerBase<never, 'forward', nev
     this.wholeDiv.classList.add('live');
 
     this.setListeners();
+
+    // closed, it leaves the stream, and another would join it as the account that is open now
+    if(import.meta.hot) hotHost(import.meta.hot, this.wholeDiv, {
+      rerender: () => hotReload('/src/components/mediaViewer/rtmp.ts', 'a live stream is not to be left and joined again')
+    });
   }
 
   protected setListeners() {
@@ -86,7 +92,7 @@ export class AppMediaViewerRtmp extends AppMediaViewerBase<never, 'forward', nev
 
     this.listenerSetter.add(apiManagerProxy.serviceMessagePort)('rtmpStreamDestroyed', (callId) => {
       const joinedCall = this.joinedCall;
-      if(joinedCall && rtmpCallsController.currentCall === joinedCall && joinedCall.call.id === callId) {
+      if(joinedCall && rtmpCallsController.currentCall === joinedCall && joinedCall.call.id === callId && this.videoPlayer) {
         this.retryLoadStream(this.videoPlayer.video, 'was destroyed');
       }
     });
@@ -107,7 +113,7 @@ export class AppMediaViewerRtmp extends AppMediaViewerBase<never, 'forward', nev
 
   private onForward = async() => {
     const joinedCall = this.joinedCall;
-    let url: string;
+    let url: string | undefined;
     try {
       url = typeof(this.shareUrl) === 'function' ? await this.shareUrl() : this.shareUrl;
     } catch(err) {
@@ -195,12 +201,18 @@ export class AppMediaViewerRtmp extends AppMediaViewerBase<never, 'forward', nev
             icon: 'radioon',
             text: 'Rtmp.MediaViewer.Menu.StartRecording',
             // * a recording of sound alone has no record_video_active: its start date is what says it runs (tdesktop)
-            verify: () => getCall()?.admin && !getCall().call.record_start_date,
+            verify: () => {
+              const call = getCall();
+              return !!(call?.admin && !call.call.record_start_date);
+            },
             onClick: () => showRtmpRecordPopup()
           }, {
             icon: 'radiooff',
             text: 'Rtmp.MediaViewer.Menu.StopRecording',
-            verify: () => getCall()?.admin && !!getCall().call.record_start_date,
+            verify: () => {
+              const call = getCall();
+              return !!(call?.admin && call.call.record_start_date);
+            },
             onClick: () => {
               const call = getCall();
               if(!call) return;
@@ -213,7 +225,7 @@ export class AppMediaViewerRtmp extends AppMediaViewerBase<never, 'forward', nev
           }, {
             icon: 'settings',
             text: 'Rtmp.MediaViewer.Menu.StreamSettings',
-            verify: () => getCall()?.admin,
+            verify: () => !!getCall()?.admin,
             onClick: () => {
               showRtmpStartStreamPopup({
                 peerId: this.peerId,
@@ -226,7 +238,7 @@ export class AppMediaViewerRtmp extends AppMediaViewerBase<never, 'forward', nev
             icon: 'crossround',
             text: 'Rtmp.MediaViewer.Menu.EndLiveStream',
             danger: true,
-            verify: () => getCall()?.admin,
+            verify: () => !!getCall()?.admin,
             onClick: () => this.close(undefined, true)
           }]);
         }
@@ -270,7 +282,7 @@ export class AppMediaViewerRtmp extends AppMediaViewerBase<never, 'forward', nev
           this.preloaderRtmp.detach();
         }
 
-        this.videoPlayer.liveEl.classList.add('is-not-buffering');
+        this.videoPlayer?.liveEl.classList.add('is-not-buffering');
 
         if(params.isAdmin) {
           SetTransition({
@@ -353,7 +365,7 @@ export class AppMediaViewerRtmp extends AppMediaViewerBase<never, 'forward', nev
   private showLoader = () => {
     if(rtmpCallsController.currentCall !== this.joinedCall) return;
 
-    this.videoPlayer.video.parentElement.classList.add('is-buffering');
+    this.videoPlayer?.video.parentElement?.classList.add('is-buffering');
 
     if(!this.preloaderTemplate.parentElement) {
       const thumbnail = this.content.mover.querySelector('canvas.canvas-thumbnail, .thumbnail-avatar') as HTMLElement;
@@ -465,7 +477,7 @@ export class AppMediaViewerRtmp extends AppMediaViewerBase<never, 'forward', nev
     if(this.closePromise) return this.closePromise;
 
     const joinedCall = this.joinedCall;
-    const hadPip = this.videoPlayer?.inPip;
+    const hadPip = !!this.videoPlayer?.inPip;
     const pipElement = hadPip ? this.videoPlayer?.video : undefined;
     const captureGeneration = ++AppMediaViewerRtmp.closeCaptureGeneration;
 

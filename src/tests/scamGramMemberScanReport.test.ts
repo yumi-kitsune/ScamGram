@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
 import lang from '@/lang';
 import I18n from '@lib/langPack';

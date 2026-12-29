@@ -14,13 +14,14 @@ import selectPendingSuggestion, {PendingSuggestionType} from '@components/sideba
 import {toastNew} from '@components/toast';
 import documentFragmentToNodes from '@helpers/dom/documentFragmentToNodes';
 import classNames from '@helpers/string/classNames';
-import I18n, {i18n} from '@lib/langPack';
+import {_i18n, i18n} from '@lib/langPack';
 import rootScope from '@lib/rootScope';
 import wrapEmojiText from '@lib/richTextProcessor/wrapEmojiText';
 import useBotConnectionReviews from '@stores/chatAutomation';
 import {useIsSidebarCollapsed} from '@stores/foldersSidebar';
 import {createEffect, createMemo, createSignal, Show} from 'solid-js';
 import {render} from 'solid-js/web';
+import {hotReopen} from '@helpers/hotModule';
 
 function BotConnectionReviewSuggestion() {
   const reviews = useBotConnectionReviews();
@@ -65,7 +66,7 @@ function BotConnectionReviewSuggestion() {
             component="button"
             type="button"
             class={classNames(collapsedPanelStyles.button, 'hover-danger-effect')}
-            aria-label={I18n.format('ChatAutomation.ConnectionReview.Title', true)}
+            ref={(el) => _i18n(el, 'ChatAutomation.ConnectionReview.Title', undefined, 'aria-label')}
             onClick={() => setIsSidebarCollapsed(false)}
           >
             {documentFragmentToNodes(wrapEmojiText('⚠️'))}
@@ -106,7 +107,7 @@ function BotConnectionReviewSuggestion() {
 }
 
 export function renderPendingSuggestion(toElement: HTMLElement) {
-  render(() => {
+  const dispose = render(() => {
     const birthdaySuggestions = createBirthdaySuggestions();
     const suggestions: Record<PendingSuggestionType, PendingSuggestionController> = {
       frozen: createFrozenSuggestion(),
@@ -144,4 +145,5 @@ export function renderPendingSuggestion(toElement: HTMLElement) {
       </CrossfadeBlock>
     );
   }, toElement);
+  if(import.meta.hot) hotReopen(import.meta.hot, dispose, toElement);
 }

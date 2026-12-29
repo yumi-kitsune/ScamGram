@@ -4,6 +4,7 @@ import {AccountPassword, GlobalPrivacySettings, InputPrivacyKey, Passkey, WebAut
 import rootScope from '@lib/rootScope';
 import {i18n, LangPackKey} from '@lib/langPack';
 import CheckboxFieldTsx from '@components/checkboxFieldTsx';
+import OverwatchSettings from '@components/scamGram/overwatchSettings';
 import showPeerPopup from '@components/popups/peer';
 import Button from '@components/buttonTsx';
 import Section from '@components/section';
@@ -35,7 +36,6 @@ import {renderComponent} from '@helpers/solid/renderComponent';
 import type {AppPrivacyLastSeenTab} from '@components/solidJsTabs/tabs';
 import {hotReloadGuard} from '@lib/solidjs/hotReloadGuardProvider';
 import toastError from '@components/toastError';
-import OverwatchSettings from '@components/scamGram/overwatchSettings';
 
 const PrivacyAndSecurity: Component = () => {
   const [tab] = useSuperTab<typeof AppPrivacyAndSecurityTab>();
@@ -43,6 +43,7 @@ const PrivacyAndSecurity: Component = () => {
   const p = tab.payload;
 
   const contentSettings = useContentSettings();
+  const [autoReport, setAutoReport] = createSignal<boolean>();
 
   let sessionsContent!: HTMLElement;
   let privacyContent!: HTMLElement;
@@ -54,36 +55,41 @@ const PrivacyAndSecurity: Component = () => {
   const [privacyCaption, setPrivacyCaption] = createSignal<LangPackKey>();
   const [newChatsHidden, setNewChatsHidden] = createSignal(false);
   const [sensitiveHidden, setSensitiveHidden] = createSignal(true);
-  const topPeersSignal = createSignal<boolean>();
-  const scamGramAutoReport = createSignal<boolean>();
+  const topPeersSignal = createSignal(false);
+  const [topPeersLoaded, setTopPeersLoaded] = createSignal(false);
+  const setTopPeers = (enabled: boolean | undefined) => {
+    setTopPeersLoaded(enabled !== undefined);
+    topPeersSignal[1](enabled ?? false);
+  };
   const accountTTLSignal = createSignal(0);
 
   const saveTopPeers = createOptimisticSave((enabled: boolean) => {
     return tab.managers.appUsersManager.toggleTopPeers(enabled);
   }, (enabled) => {
-    topPeersSignal[1](enabled);
+    setTopPeers(enabled);
     toastNew({langPackKey: 'Error.AnError'});
   }, () => tab.managers.appUsersManager.isTopPeersEnabled());
   const onTopPeersChange = (enabled: boolean) => saveTopPeers(enabled, !enabled);
 
   const onClearClick = () => {
+    const checkboxes: NonNullable<PopupConfirmationOptions['checkboxes']> = [{
+      text: 'PrivacyClearShipping',
+      checked: true
+    }, {
+      text: 'PrivacyClearPayment',
+      checked: true
+    }];
     const options: PopupConfirmationOptions = {
       titleLangKey: 'PrivacyPaymentsClearAlertTitle',
       descriptionLangKey: 'PrivacyPaymentsClearAlertText',
       button: {
         langKey: 'Clear'
       },
-      checkboxes: [{
-        text: 'PrivacyClearShipping',
-        checked: true
-      }, {
-        text: 'PrivacyClearPayment',
-        checked: true
-      }]
+      checkboxes
     };
 
     confirmationPopup(options).then(() => {
-      const [info, payment] = options.checkboxes.map((c) => c.checkboxField.checked);
+      const [info, payment] = checkboxes.map((c) => !!c.checkboxField?.checked);
       const toggle = toggleDisability([clearButton], true);
       tab.managers.appPaymentsManager.clearSavedInfo(info, payment).then(() => {
         if(!info && !payment) {
@@ -128,7 +134,7 @@ const PrivacyAndSecurity: Component = () => {
         let passwordState: AccountPassword;
         // Refresh the password state when opening the flow. Another device may have changed the password or its recovery email since Privacy opened.
         const refreshPasswordState = async() => {
-          const state = await tab.managers.passwordManager.getState().catch((err: ApiError): AccountPassword => {
+          const state = await tab.managers.passwordManager.getState().catch((err: ApiError): AccountPassword | undefined => {
             return err?.type === 'MIDDLEWARE' ? undefined : passwordState;
           });
           if(state) applyPasswordState(state);
@@ -325,7 +331,7 @@ const PrivacyAndSecurity: Component = () => {
           setPasscodeSubtitle(i18n(enabled ? 'PrivacyAndSecurity.Item.On' : 'PrivacyAndSecurity.Item.Off'));
         };
         tab.managers.appStateManager.getState().then((state) => {
-          scamGramAutoReport[1](!!state.scamGramAutoReportSince);
+          setAutoReport(!!state.scamGramAutoReportSince);
           setPasscodeEnabledState(state.settings?.passcode?.enabled || false);
           setPasscodeFrozen(false);
         });
@@ -448,7 +454,7 @@ const PrivacyAndSecurity: Component = () => {
             <For each={rows}>{(row) => (
               <Row clickable={row.clickable}>
                 <Row.Title>{row.title}</Row.Title>
-                <Row.Subtitle>{rowsByKeys[row.key][0]()}</Row.Subtitle>
+                <Row.Subtitle>{rowsByKeys[row.key]?.[0]()}</Row.Subtitle>
               </Row>
             )}</For>
           ),
@@ -470,7 +476,7 @@ const PrivacyAndSecurity: Component = () => {
           const getLangKeyForMessagesPrivacy = (globalPrivacy: GlobalPrivacySettings.globalPrivacySettings): LangPackKey => {
             if(!rootScope.premium) return map[PrivacyType.Everybody];
 
-            if(+globalPrivacy.noncontact_peers_paid_stars) return 'PrivacySettingsController.Paid';
+            if(+(globalPrivacy.noncontact_peers_paid_stars ?? 0)) return 'PrivacySettingsController.Paid';
 
             if(globalPrivacy.pFlags.new_noncontact_peers_require_premium) return 'Privacy.ContactsAndPremium';
 
@@ -539,8 +545,8 @@ const PrivacyAndSecurity: Component = () => {
         tab.eventListener.addEventListener('destroy', async() => {
           destroyed = true;
           if(enabled === undefined || enabled === archiveAndMuteSignal[0]()) return;
-          return tab.managers.appPrivacyManager.setGlobalPrivacyFlags({
-            archive_and_mute_new_noncontact_peers: archiveAndMuteSignal[0]() || undefined
+          return tab.managers.appPrivacyManager.editGlobalPrivacySettings({
+            pFlags: {archive_and_mute_new_noncontact_peers: archiveAndMuteSignal[0]() || undefined}
           });
         }, {once: true});
 
@@ -621,7 +627,7 @@ const PrivacyAndSecurity: Component = () => {
         }
       }
 
-      promises.push(tab.managers.appUsersManager.isTopPeersEnabled().then(topPeersSignal[1], noop));
+      promises.push(tab.managers.appUsersManager.isTopPeersEnabled().then(setTopPeers, noop));
       tab.managers.appAccountManager.getAccountTTL().then(accountTTLSignal[1], noop);
 
       await Promise.all(promises);
@@ -653,8 +659,8 @@ const PrivacyAndSecurity: Component = () => {
           <Row.CheckboxFieldToggle>
             <CheckboxFieldTsx
               toggle
-              signal={scamGramAutoReport}
-              disabled={scamGramAutoReport[0]() === undefined}
+              checked={autoReport()}
+              disabled={autoReport() === undefined}
               onChange={(enabled) => tab.managers.appStateManager.pushToState('scamGramAutoReportSince', enabled ? Math.floor(Date.now() / 1000) : 0)}
             />
           </Row.CheckboxFieldToggle>
@@ -692,7 +698,7 @@ const PrivacyAndSecurity: Component = () => {
             <CheckboxFieldTsx
               signal={topPeersSignal}
               toggle
-              disabled={topPeersSignal[0]() === undefined}
+              disabled={!topPeersLoaded()}
               onChange={onTopPeersChange}
             />
           </Row.CheckboxFieldToggle>

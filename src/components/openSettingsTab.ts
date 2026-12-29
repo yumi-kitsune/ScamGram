@@ -35,13 +35,14 @@ function bringSettingsTab<T extends SliderSuperTab>(
     }
 
     const tab = slider.createTab(ctor);
-    const brought: OpeningTab<T> = {tab, shown: undefined, session};
+    const pendingTab: Omit<OpeningTab<T>, 'shown'> = {tab, session};
     if(middleware) {
-      brought.callers = [middleware];
-      (tab as SliderSuperTab).openMiddleware = getMiddleware().get(() => !!brought.callers?.some((caller) => caller()));
+      pendingTab.callers = [middleware];
+      (tab as SliderSuperTab).openMiddleware = getMiddleware().get(() => !!pendingTab.callers?.some((caller) => caller()));
     }
 
-    const shown = brought.shown = (tab as SliderSuperTab).open();
+    const shown = (tab as SliderSuperTab).open();
+    const brought: OpeningTab<T> = Object.assign(pendingTab, {shown});
     if(!inFlight) opening.set(slider, inFlight = new Map());
     inFlight.set(ctor, brought);
     forgetSettledRequest(inFlight, ctor, brought, shown);
@@ -66,7 +67,7 @@ const isLeftColumnHidden = () => (mediaSizes.isMobile || mediaSizes.isFloatingLe
 
 type ChatOverHiddenColumn = {chat: typeof hotReloadGuard.appImManager.chat, peerId: PeerId, stays: () => boolean};
 
-function getChatOverHiddenColumn(slider: SidebarSlider): ChatOverHiddenColumn {
+function getChatOverHiddenColumn(slider: SidebarSlider): ChatOverHiddenColumn | undefined {
   const {appSidebarLeft, appImManager} = hotReloadGuard;
   if(!appSidebarLeft || slider !== (appSidebarLeft as SidebarSlider) || !isLeftColumnHidden()) {
     return;
@@ -84,6 +85,8 @@ function getChatOverHiddenColumn(slider: SidebarSlider): ChatOverHiddenColumn {
 function revealLeftColumn(slider: SidebarSlider, {tab, shown}: BroughtTab, {chat, peerId, stays}: ChatOverHiddenColumn) {
   const {appImManager} = hotReloadGuard;
   const {classList} = document.body;
+  // the tab's own: once it is filled, a hot update ends what is left there
+  const {middlewareHelper} = tab;
   // Wait for the settings tab to install its Back entry before revealing the column, or Back can reach the paused recording beneath it.
   void shown.then((result) => {
     if(result === false || !slider.getHistory().includes(tab) || !stays()) {
@@ -93,7 +96,7 @@ function revealLeftColumn(slider: SidebarSlider, {tab, shown}: BroughtTab, {chat
     const history = slider.getHistory();
     const under = history.slice(0, history.indexOf(tab));
     void appImManager.selectTab(APP_TABS.CHATLIST);
-    if(peerId) tab.middlewareHelper.get().onClean(() => {
+    if(peerId) middlewareHelper.get().onClean(() => {
       const left = slider.getHistory();
       if(
         appImManager.chat !== chat ||
@@ -129,7 +132,7 @@ export async function showSettingsTab<T extends SliderSuperTab>(
   slider: SidebarSlider,
   ctor: SliderSuperTabConstructable<T>,
   middleware?: Middleware
-): Promise<T> {
+): Promise<T | undefined> {
   const {tab, shown} = bringSettingsTab(slider, ctor, middleware);
   return (await shown) === false || (middleware && !middleware()) ? undefined : tab;
 }

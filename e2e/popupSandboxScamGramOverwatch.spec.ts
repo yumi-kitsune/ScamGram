@@ -20,7 +20,7 @@ test('Overwatch keeps queued alerts actionable without taking focus from the edi
       window.e2eImport('/src/components/scamGram/overwatchAlert.ts'),
       window.e2eImport('/src/components/popupSandbox/bootstrapState.ts')
     ]);
-    const container = document.getElementById('page-chats');
+    const container = document.getElementById('page-chats')!;
     container.style.display = 'block';
     const field = container.appendChild(document.createElement('textarea'));
     field.setAttribute('aria-label', 'Fixture editor');
@@ -52,7 +52,7 @@ test('Overwatch keeps queued alerts actionable without taking focus from the edi
 
   for(const direction of ['ltr', 'rtl'] as const) {
     await page.evaluate((dir) => window.popupSandbox.setDirection(dir), direction);
-    const bounds = await alert.boundingBox();
+    const bounds = (await alert.boundingBox())!;
     expect(bounds.x).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(320);
   }
@@ -93,7 +93,7 @@ test('a missing Overwatch trigger stays queued until dismissed, while a lookup f
     const oldIm = hotReloadGuard.appImManager;
     hotReloadGuard.appImManager = {managers: mocks.managers, setInnerPeer: async() => {},
       chat: {peerId, managers: mocks.managers, middlewareHelper: getMiddleware()}};
-    document.getElementById('page-chats').style.display = 'block';
+    document.getElementById('page-chats')!.style.display = 'block';
     const stop = startOverwatch();
     return {
       pending: () => state.pending.map((alert) => alert.mid),
@@ -142,7 +142,7 @@ test('Overwatch settings control incoming alerts and reset handled pairs', async
     }});
     const restore = useMockManagers();
     const stop = startOverwatch();
-    const container = document.getElementById('page-chats');
+    const container = document.getElementById('page-chats')!;
     container.style.display = 'block';
     const settings = container.appendChild(document.createElement('div'));
     Object.assign(settings.style, {position: 'fixed', insetInline: '0', bottom: '0', zIndex: '2'});
@@ -167,8 +167,9 @@ test('Overwatch settings control incoming alerts and reset handled pairs', async
   const dismiss = page.getByRole('button', {name: 'Dismiss', exact: true});
   const sendUpdate = (id: number) => harness.evaluate((view, userId) => view.deliver(userId), id);
   const pending = () => harness.evaluate((view) => view.pendingIds());
+  const enabled = () => harness.evaluate((view) => view.enabled());
   await toggle.click();
-  await expect.poll(() => harness.evaluate((view) => view.enabled())).toBe(true);
+  await expect.poll(enabled).toBe(true);
   await sendUpdate(9001);
   await expect.poll(pending).toEqual([9001]);
   await dismiss.click();
@@ -177,12 +178,17 @@ test('Overwatch settings control incoming alerts and reset handled pairs', async
   await sendUpdate(9002);
   await expect.poll(pending).toEqual([9002]);
   await page.getByRole('button', {name: 'Reset handled alerts'}).click();
-  await expect(page.getByText('Future activity can alert you about previously handled accounts again.')).toBeVisible();
+  const resetNotice = page.getByText('Future activity can alert you about previously handled accounts again.');
+  await expect(resetNotice).toBeVisible();
   await sendUpdate(9001);
   await expect.poll(pending).toEqual([9002, 9001]);
+  // Telegram's toast consumes the next mouse click while it is visible.
+  await expect(resetNotice).toBeHidden();
   await toggle.click();
+  await expect.poll(enabled).toBe(false);
   await expect(dismiss).toHaveCount(0);
   await toggle.click();
+  await expect.poll(enabled).toBe(true);
   await expect(dismiss).toBeVisible();
   await dismiss.click();
   await expect.poll(pending).toEqual([9001]);

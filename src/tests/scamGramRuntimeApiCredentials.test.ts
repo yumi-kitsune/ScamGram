@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import App from '@config/app';
 import {COMMON_STATE_INIT, STATE_INIT} from '@config/state';
@@ -26,15 +27,15 @@ vi.mock('@appManagers/appManagersManager', () => ({default: {
 vi.mock('@lib/mainWorker/useAutoLock', () => ({useAutoLock: () => ({})}));
 
 const configDescriptors = {
-  id: Object.getOwnPropertyDescriptor(App, 'id'),
-  hash: Object.getOwnPropertyDescriptor(App, 'hash')
+  id: Object.getOwnPropertyDescriptor(App, 'id')!,
+  hash: Object.getOwnPropertyDescriptor(App, 'hash')!
 };
 afterEach(() => { Object.defineProperties(App, configDescriptors); });
 
 describe('ScamGram personal API credentials in the MTProto runtime', () => {
   it('preserves upstream configuration until ScamGram starts, then rejects an unconfigured device', async() => {
-    expect(Object.getOwnPropertyDescriptor(App, 'hash').get).toBeUndefined();
-    expect(Object.getOwnPropertyDescriptor(App, 'id').get).toBeUndefined();
+    expect(configDescriptors.hash.get).toBeUndefined();
+    expect(configDescriptors.id.get).toBeUndefined();
     usePersonalApiCredentials();
     vi.mocked(readApiCredentials).mockResolvedValue(undefined);
     await expect(loadRuntimeApiCredentials()).rejects.toThrow('Set up your Telegram API credentials');
@@ -68,7 +69,7 @@ describe('ScamGram personal API credentials in the MTProto runtime', () => {
       () => AppAccountManager.prototype.importWebTokenAuthorization.call(receiver, 'fixture', 2)
     ]) {
       await login();
-      expect(invokeApi.mock.lastCall[1]).toMatchObject({api_id: corrected.id, api_hash: corrected.hash});
+      expect(invokeApi.mock.lastCall?.[1]).toMatchObject({api_id: corrected.id, api_hash: corrected.hash});
     }
     vi.mocked(readApiCredentials).mockResolvedValue(undefined);
     await expect(loadRuntimeApiCredentials()).rejects.toThrow('Set up your Telegram API credentials');
@@ -100,7 +101,7 @@ describe('ScamGram personal API credentials in the MTProto runtime', () => {
     await deliverState();
     expect(worker.setSharedSettings).toHaveBeenCalledWith(COMMON_STATE_INIT, settingsChange);
     expect(worker.setAccountState).toHaveBeenCalledOnce();
-    await worker.setAccountState.mock.lastCall[2].callback();
+    await worker.setAccountState.mock.lastCall![2].callback();
     expect(worker.pushToState).toHaveBeenCalledWith('scamGramOverwatch', STATE_INIT.scamGramOverwatch, true, true);
     expect(worker.resetConnection).not.toHaveBeenCalled();
 

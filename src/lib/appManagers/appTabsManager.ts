@@ -7,8 +7,13 @@ type Tab = {
   state: TabState
 };
 
+type PendingTab = {
+  source: MessageEventSource,
+  state?: TabState
+};
+
 export class AppTabsManager {
-  private tabs: Map<Tab['source'], Tab>;
+  private tabs: Map<Tab['source'], PendingTab>;
 
   constructor() {
     this.tabs = new Map();
@@ -19,6 +24,10 @@ export class AppTabsManager {
 
     port.addEventListener('tabState', (state, source) => {
       const tab = this.tabs.get(source);
+      if(!tab) {
+        return;
+      }
+
       tab.state = state;
 
       this.onTabStateChange();
@@ -33,12 +42,17 @@ export class AppTabsManager {
 
   public onTabStateChange = () => {};
 
-  public getTabs() {
-    return [...this.tabs.values()].filter((tab) => !!tab.state);
+  public getTabs(): Tab[] {
+    return [...this.tabs.values()].filter((tab): tab is Tab => !!tab.state);
+  }
+
+  /** One that has only connected counts too, unlike in `getTabs` */
+  public hasTabs() {
+    return !!this.tabs.size;
   }
 
   public addTab(source: MessageEventSource) {
-    const tab: Tab = {
+    const tab: PendingTab = {
       source,
       state: undefined
     };
@@ -49,8 +63,9 @@ export class AppTabsManager {
 
   public deleteTab(source: MessageEventSource) {
     this.tabs.delete(source);
-    this.onTabStateChange();
+    // * first: told that the worker closes, which may be next, a tab takes what comes after for its new worker's
     this.sendTabsUpdated();
+    this.onTabStateChange();
   }
 }
 

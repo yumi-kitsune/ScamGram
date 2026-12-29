@@ -25,7 +25,7 @@ type Clears = Promise<number | undefined>;
 
 export class AccountController extends StaticUtilityClass {
   // every update reads the whole data, merges and writes it back, so two at once would lose one
-  private static updates: Map<ActiveAccountNumber, Promise<unknown>> = new Map();
+  private static updates: Map<ActiveAccountNumber, Promise<void>> = new Map();
   // Set once the slots start moving after a log out and never cleared (the worker is terminated right after); a skippable write (the temporary auth keys) checks it
   public static shifting: boolean;
 
@@ -169,25 +169,22 @@ export class AccountController extends StaticUtilityClass {
   private static async compareAndWrite<T>(
     accountNumber: ActiveAccountNumber,
     clears: Clears,
-    decide: (stored: StoredAccountSessionData, attempt: number) => {
-      answer: T,
-      writes?: boolean,
-      value?: StoredAccountSessionData,
-      unwritten?: T
-    }
+    decide: (stored: StoredAccountSessionData, attempt: number) =>
+      {answer: T, writes?: false} |
+      {answer: T, writes: true, value?: StoredAccountSessionData, unwritten: T}
   ): Promise<T> {
     const key = getAccountKey(accountNumber);
     const counted = await clears;
     for(let attempt = 0; ; ++attempt) {
       const stored: StoredAccountSessionData = await sessionStorage.get(key, false);
-      const {answer, writes, value, unwritten} = decide(stored, attempt);
-      if(!writes) {
-        return answer;
+      const decision = decide(stored, attempt);
+      if(!decision.writes) {
+        return decision.answer;
       }
 
-      const written = await sessionStorage.setIfEqual(key, value, stored, counted);
+      const written = await sessionStorage.setIfEqual(key, decision.value, stored, counted);
       if(written || written === undefined) {
-        return written ? answer : unwritten;
+        return written ? decision.answer : decision.unwritten;
       }
     }
   }
@@ -231,13 +228,14 @@ export class AccountController extends StaticUtilityClass {
   /** `task` in its turn, with the store's clears counted as it is asked for: a store cleared before its turn takes nothing of it */
   private static queue<T>(accountNumber: ActiveAccountNumber, task: (clears: Clears) => Promise<T>) {
     const clears: Clears = sessionStorage.clearsOf(getAccountKey(accountNumber)).catch((): undefined => undefined);
-    const promise = (this.updates.get(accountNumber) || Promise.resolve()).catch(noop).then(() => task(clears));
-    this.updates.set(accountNumber, promise);
+    const promise = (this.updates.get(accountNumber) || Promise.resolve()).then(() => task(clears));
+    // what it answers (the account's keys) is not to be kept here
+    this.updates.set(accountNumber, promise.then(noop, noop));
     return promise;
   }
 
   static async whenUpdated(accountNumber: ActiveAccountNumber) {
-    await this.updates.get(accountNumber)?.catch(noop);
+    await this.updates.get(accountNumber);
   }
 
   /** Written only while the record is still as read: what Web A wrote since stays, and another worker may have moved the slots or written the record - read and made again then, so `changes` sees whose it is */
@@ -327,11 +325,11 @@ export class AccountController extends StaticUtilityClass {
     }
 
     accountData['auth_key_fingerprint'] && set('auth_key_fingerprint', accountData['auth_key_fingerprint']);
-    set('user_auth', accountData['userId'] && {
+    set('user_auth', accountData.userId ? {
       date: tsNow(true),
       id: accountData.userId,
       dcID: accountData.dcId || 0
-    });
+    } : undefined);
     set('dc', accountData.dcId);
 
     await Promise.all([

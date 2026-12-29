@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import '@/tests/mocks/chatInputIntegrationUi';
 import '@helpers/peerIdPolyfill';
 import ChatInput from '@components/chat/input';
@@ -24,7 +25,7 @@ function setup({
   const chat = {
     peer,
     peerId,
-    threadId,
+    threadId: threadId as number | undefined,
     isForum: !!peer.pFlags.forum,
     get isForumTopic() {return !!(this.isForum && this.threadId);},
     isMonoforum,
@@ -98,4 +99,28 @@ test('keeps broadcast channels on their separate control path', () => {
 test('does not offer group membership controls in monoforums or user chats', () => {
   expect(setup({isMonoforum: true}).input.getJoinButtonType()).toBeUndefined();
   expect(setup({peerId: (100).toPeerId()}).input.getJoinButtonType()).toBeUndefined();
+});
+
+test('the field under Join stays out of reach while messages are selected over it, and is back once joined', async() => {
+  const {input, chat, peer} = setup();
+  const make = () => document.createElement('div');
+  const host = Object.assign(input as any, {
+    rowsWrapper: make(),
+    rowsWrapperWrapper: make(),
+    inputContainer: make(),
+    fakeRowsWrapper: make(),
+    fakeSelectionWrapper: make()
+  });
+  await input.center();
+  expect(host.rowsWrapper.inert).toBe(true);
+
+  Object.assign(chat, {selection: {isSelecting: true}});
+  await input.center();
+  expect(host.fakeWrapperTo).toBe(host.fakeSelectionWrapper);
+  expect(host.rowsWrapper.inert).toBe(true);
+
+  Object.assign(chat, {selection: {isSelecting: false}});
+  delete peer.pFlags.left;
+  await input.center();
+  expect(host.rowsWrapper.inert).toBe(false);
 });

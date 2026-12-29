@@ -11,7 +11,6 @@ import {animateValue} from '@helpers/animateValue';
 import liteMode from '@helpers/liteMode';
 import throttleWithRaf from '@helpers/schedulers/throttleWithRaf';
 import escapeRegExp from '@helpers/string/escapeRegExp';
-import {hotEffect} from '@helpers/hotModule';
 import highlightCss from '@helpers/dom/textHighlight.scss?inline';
 import {boxAround} from '@helpers/dom/boxGeometry';
 
@@ -65,6 +64,8 @@ export type TextSegment = {
 
 type HighlightKind = TextHighlightMatch['type'];
 
+// * a highlight's name is also a class of the container its ranges are in: the styles are bound to it
+// * (scss/partials/_textHighlight.scss). It is never taken off: a container searched again would be restyled whole.
 const HIGHLIGHT_NAMES: {[type in HighlightKind]: string} = {
   search: 'tg-search',
   quote: 'tg-quote'
@@ -160,7 +161,7 @@ export function extractText(root: HTMLElement, skip = DEFAULT_SKIP, {sourceText}
 
 function execAll(regExp: RegExp, text: string) {
   const spans: TextSpan[] = [];
-  let match: RegExpExecArray;
+  let match: RegExpExecArray | null;
   while((match = regExp.exec(text)) !== null) {
     if(!match[0].length) {
       ++regExp.lastIndex;
@@ -388,9 +389,9 @@ export function computeFullRanges(container: HTMLElement, skip?: string) {
   // * would pile up over what is shown there
   const hidden = Array.from(container.querySelectorAll('[inert]'));
   const ranges: Range[] = [];
-  let first: TextSegment, last: TextSegment;
+  let first: TextSegment | undefined, last: TextSegment | undefined;
   const flush = () => {
-    if(!first) {
+    if(!first || !last) {
       return;
     }
 
@@ -444,8 +445,6 @@ export function computeNarrowing(full: TextLineBox[], targets: TextLineBox[]) {
 }
 
 const registryHighlights = new Map<HighlightKind, Highlight>();
-let releaseSearchSheet: () => void;
-let styleRemovalQueued = false;
 
 type SheetHold = {style: HTMLStyleElement, count: number};
 const highlightSheets = new WeakMap<Document, SheetHold>();
@@ -482,13 +481,6 @@ function getRegistryHighlight(type: HighlightKind) {
   return highlight;
 }
 
-function hasCssRanges() {
-  for(const highlight of registryHighlights.values()) {
-    if(highlight.size > 0) return true;
-  }
-  return false;
-}
-
 function syncCssHighlights() {
   for(const [type, highlight] of registryHighlights) {
     const name = HIGHLIGHT_NAMES[type];
@@ -497,20 +489,6 @@ function syncCssHighlights() {
     } else if(CSS.highlights.get(name) === highlight) {
       CSS.highlights.delete(name);
     }
-  }
-
-  if(hasCssRanges()) {
-    releaseSearchSheet ??= retainHighlightSheet(document);
-  } else if(releaseSearchSheet && !styleRemovalQueued) {
-    // Replacing a query commonly disposes the previous handle before creating the next one.
-    // Keep the same sheet for that transaction; remove it before paint if no new match replaced it.
-    styleRemovalQueued = true;
-    queueMicrotask(() => {
-      styleRemovalQueued = false;
-      if(hasCssRanges()) return;
-      releaseSearchSheet?.();
-      releaseSearchSheet = undefined;
-    });
   }
 }
 
@@ -544,15 +522,6 @@ function createRegistryRanges(type: HighlightKind) {
   };
 }
 
-// HMR retains the ranges and their owners; refresh only their CSS, without adding a second sheet.
-hotEffect(import.meta.hot, () => {
-  syncCssHighlights();
-  return () => {
-    releaseSearchSheet?.();
-    releaseSearchSheet = undefined;
-  };
-});
-
 // * every live highlight, so the ones whose container silently left the document (a cleared
 // * search list, an ejected bubble) can be released without a hook at each call site
 const instances = new Set<TextHighlighter>();
@@ -572,7 +541,7 @@ export function reapplyTextHighlights(root: Node) {
 const SWEEP_INTERVAL = 30e3;
 // * a container may be detached only briefly (virtual lists reattach rows) — give it time
 const DETACHED_GRACE = 10e3;
-let sweepTimeout: number;
+let sweepTimeout: number | undefined;
 
 function scheduleSweep() {
   if(sweepTimeout || !instances.size) {
@@ -598,30 +567,32 @@ function scheduleSweep() {
 
 class TextHighlighter implements TextHighlight {
   public found = false;
-  public detachedAt: number;
+  public detachedAt: number | undefined;
   public readonly container: HTMLElement;
 
-  private readonly registry: ReturnType<typeof createRegistryRanges>;
-  private overlay: HTMLElement;
+  private readonly registry: ReturnType<typeof createRegistryRanges> | undefined;
+  private overlay: HTMLElement | undefined;
   private ranges: Range[] = [];
-  private mutationObserver: MutationObserver;
-  private resizeObserver: ResizeObserver;
-  private cancelFade: () => void;
+  private mutationObserver: MutationObserver | undefined;
+  private resizeObserver: ResizeObserver | undefined;
+  private cancelFade: (() => void) | undefined;
   private introPending: boolean;
-  private introTimeout: number;
+  private introTimeout: number | undefined;
   private introStale: boolean;
   private disposed = false;
 
   constructor(private readonly options: TextHighlightOptions) {
     this.container = options.container;
     if(options.lineBoxes) {
-      this.overlay = document.createElement('span');
-      this.overlay.className = OVERLAY_CLASS;
-      this.overlay.setAttribute('aria-hidden', 'true');
-      this.container.prepend(this.overlay);
+      const overlay = document.createElement('span');
+      overlay.className = OVERLAY_CLASS;
+      overlay.setAttribute('aria-hidden', 'true');
+      this.container.prepend(overlay);
+      this.overlay = overlay;
       this.introPending = !!options.animateIn && liteMode.isAvailable('animations');
     } else {
       this.registry = createRegistryRanges(options.match.type);
+      this.container.classList.add(HIGHLIGHT_NAMES[options.match.type]);
     }
 
     this.apply();
@@ -651,7 +622,7 @@ class TextHighlighter implements TextHighlight {
       // * boxes are geometry — a narrower container wraps the lines differently. The initial
       // * notification (and any that does not change the size) must not repaint: it would cut
       // * the `animateIn` intro short.
-      let lastSize: string;
+      let lastSize: string | undefined;
       this.resizeObserver = new ResizeObserver(([entry]) => {
         const size = `${entry.contentRect.width}x${entry.contentRect.height}`;
         if(lastSize !== undefined && lastSize !== size) {
@@ -730,7 +701,7 @@ class TextHighlighter implements TextHighlight {
     this.found = this.ranges.length > 0;
 
     if(!this.overlay) {
-      this.registry.set(this.ranges);
+      this.registry?.set(this.ranges);
       return;
     }
 
@@ -742,7 +713,7 @@ class TextHighlighter implements TextHighlight {
         this.fadeOverlayIn(boxes.map((box) => this.createLineBox(box)));
         this.introTimeout = window.setTimeout(() => {
           this.introTimeout = undefined;
-          this.overlay.classList.remove(OVERLAY_INTRO_CLASS);
+          this.overlay?.classList.remove(OVERLAY_INTRO_CLASS);
           if(this.introStale) this.apply();
         }, NARROW_APPEAR);
         return;
@@ -760,6 +731,10 @@ class TextHighlighter implements TextHighlight {
 
   private computeLineBoxes(ranges: Range[]) {
     const {overlay} = this;
+    if(!overlay) {
+      return [];
+    }
+
     const lineHeight = parseFloat(getComputedStyle(this.container).lineHeight) || 0;
     const origin = overlay.getBoundingClientRect();
     // * the rects are the screen's, the boxes are painted inside the overlay: a scaled ancestor (a bubble zooming in)
@@ -777,7 +752,7 @@ class TextHighlighter implements TextHighlight {
   }
 
   private paintLineBoxes(boxes: TextLineBox[]) {
-    this.overlay.replaceChildren(...boxes.map((box) => this.createLineBox(box)));
+    this.overlay?.replaceChildren(...boxes.map((box) => this.createLineBox(box)));
   }
 
   /**
@@ -787,6 +762,10 @@ class TextHighlighter implements TextHighlight {
    */
   private narrowIn(full: TextLineBox[], targets: TextLineBox[]) {
     const {overlay} = this;
+    if(!overlay) {
+      return;
+    }
+
     const elements = full.map((box) => this.createLineBox(box));
     this.fadeOverlayIn(elements);
 
@@ -820,6 +799,10 @@ class TextHighlighter implements TextHighlight {
   /** puts `elements` into the overlay and fades it in */
   private fadeOverlayIn(elements: HTMLElement[]) {
     const {overlay} = this;
+    if(!overlay) {
+      return;
+    }
+
     // * the transparent start state is committed while nothing transitions yet — otherwise the
     // * jump to it would itself animate and the fade-in would reverse from ~1
     overlay.classList.add(OVERLAY_APPEARING_CLASS);
@@ -931,7 +914,7 @@ function retainMaskRegistry(win: Window & typeof globalThis, kind: TextMaskKind)
 function releaseMaskRegistry(win: Window & typeof globalThis, kind: TextMaskKind) {
   const registries = maskRegistries.get(win);
   const registry = registries?.get(kind);
-  if(!registry || --registry.count) return;
+  if(!registries || !registry || --registry.count) return;
   registries.delete(kind);
   const {name} = MASK_HIGHLIGHTS[kind];
   if(win.CSS.highlights.get(name) === registry.highlight) win.CSS.highlights.delete(name);
@@ -945,8 +928,8 @@ export function createTextMask(kind: TextMaskKind = 'hidden'): TextMask | undefi
     return;
   }
 
-  let win: Window & typeof globalThis;
-  let registry: MaskRegistry;
+  let win: (Window & typeof globalThis) | undefined;
+  let registry: MaskRegistry | undefined;
   const replace = createOwnedRanges();
 
   const leave = () => {
@@ -957,15 +940,15 @@ export function createTextMask(kind: TextMaskKind = 'hidden'): TextMask | undefi
 
   return {
     set(next) {
-      const owner = next[0]?.startContainer.ownerDocument?.defaultView as Window & typeof globalThis;
+      const owner = next[0]?.startContainer.ownerDocument?.defaultView as (Window & typeof globalThis) | null | undefined;
       if(owner && owner !== win && owner.Highlight && owner.CSS?.highlights) {
         leave();
         win = owner;
         registry = retainMaskRegistry(owner, kind);
       }
 
-      if(!registry) return;
-      replace(registry.highlight, next.filter((range) => range.startContainer.ownerDocument.defaultView === win));
+      if(!registry || !win) return;
+      replace(registry.highlight, next.filter((range) => range.startContainer.ownerDocument?.defaultView === win));
     },
     dispose: leave
   };

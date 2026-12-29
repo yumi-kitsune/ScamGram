@@ -1,4 +1,4 @@
-import {createSignal} from 'solid-js';
+import {createSignal, onCleanup} from 'solid-js';
 import PopupElement, {createPopup, usePopupController} from '@components/popups/indexTsx';
 import SidebarSlider, {SidebarSliderOptions, SliderSuperTab, trackTabsDestruction} from '@components/slider';
 import appNavigationController, {type NavigationItem} from '@components/appNavigationController';
@@ -33,13 +33,13 @@ class PopupSlider extends SidebarSlider {
     this.detached = true;
   }
 
-  protected pushNavigationItem(tab: SliderSuperTab) {
+  protected pushNavigationItem(tab?: SliderSuperTab) {
     // An initializing tab can finish after its popup closes. It must not add an entry to the navigation it left.
     if(this.detached) return;
     super.pushNavigationItem(tab);
   }
 
-  protected onCloseTab(id: Parameters<SidebarSlider['closeTab']>[0], animate: boolean, isNavigation?: boolean) {
+  protected onCloseTab(id: Parameters<SidebarSlider['closeTab']>[0], animate?: boolean, isNavigation?: boolean) {
     super.onCloseTab(id, animate, isNavigation || this.detached);
   }
 }
@@ -75,7 +75,7 @@ export default function showSliderPopup(options: {
     container.setAttribute('aria-labelledby', tab.title.id);
   };
 
-  let unobserveFit: () => void;
+  let unobserveFit: (() => void) | undefined;
   const fitTopTab = () => {
     unobserveFit?.();
     unobserveFit = undefined;
@@ -111,9 +111,18 @@ export default function showSliderPopup(options: {
   };
 
   let closed = false, wasShown = !options.hidden;
-  let dispose: () => void;
+  let dispose: (() => void) | undefined;
   createPopup(() => {
-    dispose = usePopupController().dispose;
+    dispose = usePopupController()?.dispose;
+    // a hot update opens the popup again with no close before it
+    if(import.meta.hot) onCleanup(() => {
+      if(closed) return;
+      closed = true;
+      slider.detachNavigation();
+      options.onClose?.();
+      slider.closeAllTabs();
+    });
+
     return (
       <PopupElement
         class={styles.popup}
@@ -157,7 +166,7 @@ export default function showSliderPopup(options: {
 
       options.onClose?.();
       slider.closeAllTabs();
-      dispose();
+      dispose?.();
     }
   };
 }

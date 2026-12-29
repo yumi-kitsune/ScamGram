@@ -9,7 +9,7 @@ import {IgnoredRestrictionReasons, makeIgnoredRestrictionReasons, SENSITIVE_REST
 import forgetFailedRequest from '@helpers/forgetFailedRequest';
 import createSerializedQueue, {SerializedQueue} from '@helpers/createSerializedQueue';
 
-function keepAnswer<T>(request: Promise<T>, kept: T | Promise<T>, answer: T, keep: (answer: T) => void): T | Promise<T> {
+function keepAnswer<T>(request: Promise<T>, kept: T | Promise<T> | undefined, answer: T, keep: (answer: T) => void): T | Promise<T> {
   if(kept && kept !== request) {
     return kept;
   }
@@ -29,8 +29,8 @@ export class AppPrivacyManager extends AppManager {
     [key in PrivacyKey['_']]: SerializedQueue
   }> = {};
 
-  private appConfigIgnoredReasons: string[];
-  private contentSettings: AccountContentSettings;
+  private appConfigIgnoredReasons: string[] | undefined;
+  private contentSettings: AccountContentSettings | undefined;
   private ignoredRestrictionReasons: IgnoredRestrictionReasons = new Set();
   private needAgeVerification: boolean;
   private contentSettingsVersion = 0;
@@ -115,7 +115,7 @@ export class AppPrivacyManager extends AppManager {
     return promise;
   }
 
-  private globalPrivacy: GlobalPrivacySettings | Promise<GlobalPrivacySettings>;
+  private globalPrivacy: GlobalPrivacySettings | Promise<GlobalPrivacySettings> | undefined;
   private globalPrivacySaves = createSerializedQueue();
 
   public getGlobalPrivacySettings() {
@@ -131,20 +131,24 @@ export class AppPrivacyManager extends AppManager {
     return promise;
   }
 
-  public setGlobalPrivacySettings(settings: GlobalPrivacySettings) {
-    return this.globalPrivacySaves.enqueue(() => this.saveGlobalPrivacySettings(settings));
-  }
-
-  public setGlobalPrivacyFlags(pFlags: Partial<GlobalPrivacySettings['pFlags']>) {
+  /**
+   * `account.setGlobalPrivacySettings` replaces every field and no update tells of a change made on another device: the
+   * fields that are not edited come fresh from the server, or a kept copy would undo that change (e.g. hidden read time).
+   * `disallowed_gifts` takes the changed flags alone too
+   */
+  public editGlobalPrivacySettings({pFlags, disallowed_gifts, ...edit}: Partial<Omit<GlobalPrivacySettings, '_' | 'flags'>>) {
     return this.globalPrivacySaves.enqueue(async() => {
-      // Read the other fields inside the queue so this write preserves the settings saved by earlier queued writes.
-      const settings = await this.getGlobalPrivacySettings();
-      return this.saveGlobalPrivacySettings({...settings, pFlags: {...settings.pFlags, ...pFlags}});
-    });
-  }
-
-  private saveGlobalPrivacySettings(settings: GlobalPrivacySettings) {
-    return this.apiManager.invokeApi('account.setGlobalPrivacySettings', {settings}).then((updated) => {
+      const current = await this.apiManager.invokeApi('account.getGlobalPrivacySettings');
+      const updated = await this.apiManager.invokeApi('account.setGlobalPrivacySettings', {
+        settings: {
+          ...current,
+          ...edit,
+          pFlags: {...current.pFlags, ...pFlags},
+          disallowed_gifts: disallowed_gifts ?
+            {...disallowed_gifts, pFlags: {...current.disallowed_gifts?.pFlags, ...disallowed_gifts.pFlags}} :
+            current.disallowed_gifts
+        }
+      });
       this.globalPrivacy = updated;
       this.rootScope.dispatchEvent('global_privacy_update', updated);
       return updated;
@@ -184,8 +188,9 @@ export class AppPrivacyManager extends AppManager {
     else delete pFlags.sensitive_enabled;
 
     ++this.contentSettingsVersion;
-    this.setLocalContentSettings({_: 'account.contentSettings', ...this.contentSettings, pFlags});
-    this.appStateManager.pushToState('accountContentSettings', {value: this.contentSettings, timestamp: Date.now()});
+    const nextSettings: AccountContentSettings = {...this.contentSettings, _: 'account.contentSettings', pFlags};
+    this.setLocalContentSettings(nextSettings);
+    this.appStateManager.pushToState('accountContentSettings', {value: nextSettings, timestamp: Date.now()});
     Promise.all([this.apiManager.getAppConfig(true), this.getContentSettings(true)]).catch(noop);
   }
 

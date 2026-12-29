@@ -21,6 +21,7 @@ import {hotReloadGuard} from '@lib/solidjs/hotReloadGuardProvider';
 import bindManagersToAccount from '@lib/accounts/bindManagersToAccount';
 import {getCurrentAccount, getManagersSession, isSessionLeaving} from '@lib/accounts/getCurrentAccount';
 import type {AppAddMembersExtraCategory} from '@components/solidJsTabs/tabs';
+import {hotHostsBy} from '@helpers/hotModule';
 
 type PrivacyKey = InputPrivacyKey['_'];
 type PrivacyExceptionKey = 'allow' | 'disallow';
@@ -58,7 +59,7 @@ export default class PrivacySection {
   private loadedState: string;
 
   private setLocked: Setter<boolean>;
-  private setSelectedType: Setter<PrivacyType>;
+  private setSelectedType: Setter<PrivacyType | undefined>;
 
   constructor(public options: {
     tab: SliderSuperTabEventable,
@@ -99,11 +100,12 @@ export default class PrivacySection {
 
     if(options.myContactsAndPremium) {
       const rr = radioOptions.find((option) => option.type === PrivacyType.Contacts);
-      rr.langKey = 'PrivacyMessagesContactsAndPremium';
+      if(rr) rr.langKey = 'PrivacyMessagesContactsAndPremium';
     }
 
     if(options.skipTypes) {
-      radioOptions = radioOptions.filter((option) => !options.skipTypes.includes(option.type));
+      const skipTypes = options.skipTypes;
+      radioOptions = radioOptions.filter((option) => !skipTypes.includes(option.type));
     }
 
     const [selectedType, setSelectedType] = createSignal<PrivacyType>();
@@ -128,6 +130,9 @@ export default class PrivacySection {
                 <Row
                   clickable={isLocked() ? (event) => {
                     cancelEvent(event);
+                    if(!options.premiumError) {
+                      return;
+                    }
                     toastNew({
                       langPackKey: options.premiumError,
                       langPackArguments: [
@@ -164,7 +169,7 @@ export default class PrivacySection {
       options.appendTo.append(radioContainer);
     }
 
-    if(!options.noExceptions) {
+    if(!options.noExceptions && options.exceptionTexts) {
       const createException = (
         key: PrivacyExceptionKey,
         titleLangKey: LangPackKey,
@@ -198,7 +203,7 @@ export default class PrivacySection {
               }}
               clickable={() => {
                 promise.then(() => {
-                  const _peerIds = this.peerIds[exception.key];
+                  const _peerIds = this.peerIds[exception.key] ?? (this.peerIds[exception.key] = []);
                   const _extras = this.extras[exception.key] ?? (this.extras[exception.key] = new Set());
                   const extraCategories = [
                     exception.key === 'allow' && (options.allowPremium || _extras.has(PREMIUM_CATEGORY.key)) && PREMIUM_CATEGORY,
@@ -243,9 +248,10 @@ export default class PrivacySection {
       }
     }
 
+    const middleware = import.meta.hot && options.tab.middlewareHelper.get();
     const promise = rulesPromise.then((rules) => {
       const details = rules ? getPrivacyRulesDetails(rules) : undefined;
-      const originalType = options.privacyType || details?.type;
+      const originalType = options.privacyType ?? details?.type;
 
       if(details) {
         this.peerIds = {};
@@ -264,19 +270,27 @@ export default class PrivacySection {
           if(k === 'allow' && (details.allowPremium || (options.allowPremium && originalType === PrivacyType.Everybody))) {
             extras.add(PREMIUM_CATEGORY.key);
           }
-          this.exceptions?.get(k).setSubtitle(this.generateStr(from, extras));
+          this.exceptions?.get(k)?.setSubtitle(this.generateStr(from, extras));
         });
       }
 
       this.loadedRules = rules || [];
       this.loadedState = this.getEditedState(originalType);
 
+      const applyRadio = (type: PrivacyType | undefined) => {
+        if(type !== undefined) {
+          this.setRadio(type);
+        } else {
+          this.replaceCaption();
+        }
+      };
+
       if(options.premiumOnly) {
         const toggleLock = () => {
           const locked = this.isLocked();
           this.setLocked(locked);
 
-          this.setRadio(this.isLocked() ? PrivacyType.Everybody : originalType);
+          applyRadio(locked ? PrivacyType.Everybody : originalType);
           if(this.exceptionsSection) {
             this.exceptionsSection.container.classList.toggle('hide', locked);
           }
@@ -285,15 +299,17 @@ export default class PrivacySection {
         toggleLock();
         options.tab.listenerSetter.add(rootScope)('premium_toggle', toggleLock);
       } else {
-        this.setRadio(this.isLocked() ? PrivacyType.Everybody : originalType);
+        applyRadio(this.isLocked() ? PrivacyType.Everybody : originalType);
       }
 
       options.tab.eventListener.addEventListener('destroy', this.onTabDestroy, {once: true});
+      // a hot update fills the tab again without its end: what was chosen before is not to be saved then
+      middleware?.onDestroy(() => options.tab.eventListener.removeEventListener('destroy', this.onTabDestroy));
     });
   }
 
   public isLocked() {
-    return this.options.premiumOnly && !rootScope.premium;
+    return !!(this.options.premiumOnly && !rootScope.premium);
   }
 
   public onTabDestroy = async() => {
@@ -383,7 +399,7 @@ export default class PrivacySection {
     });
   };
 
-  private getEditedState(type: PrivacyType) {
+  private getEditedState(type: PrivacyType | undefined) {
     const sorted = (values: Iterable<PeerId | string> = []) => [...values].map(String).sort();
     return JSON.stringify([
       type,
@@ -391,8 +407,13 @@ export default class PrivacySection {
     ]);
   }
 
-  private replaceCaption(caption: PrivacySectionStr = this.isLocked() ? this.options.premiumCaption : this.options.captions[this.type]) {
+  private replaceCaption(caption?: PrivacySectionStr) {
+    caption ??= this.isLocked() ? this.options.premiumCaption : this.options.captions?.[this.type];
     const captionElement = this.radioSection.caption;
+    if(!captionElement) {
+      return;
+    }
+
     if(!caption) {
       captionElement.replaceChildren();
     } else if(caption instanceof HTMLElement) {
@@ -438,6 +459,9 @@ export default class PrivacySection {
       peers.users.length ? i18n('Users', [peers.users.length]) : null,
       peers.chats.length ? i18n('Chats', [peers.chats.length]) : null,
       hasMiniApps ? i18n(MINI_APPS_CATEGORY.text) : null
-    ].filter(Boolean), false);
+    ].filter((el): el is HTMLElement => !!el), false);
   }
 }
+
+// a settings tab holds what it made: a hot update fills the open tabs again
+if(import.meta.hot) hotHostsBy(import.meta.hot, '.sidebar-slider-item', PrivacySection);

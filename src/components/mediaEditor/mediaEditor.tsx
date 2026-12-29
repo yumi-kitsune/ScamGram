@@ -20,6 +20,7 @@ import type SolidJSHotReloadGuardProvider from '@lib/solidjs/hotReloadGuardProvi
 import {createEffect, onCleanup, onMount} from 'solid-js';
 import {render} from 'solid-js/web';
 import {trackOpenMediaEditor} from '@components/mediaEditor/openEditors';
+import {hotReopen} from '@helpers/hotModule';
 
 
 export type MediaEditorProps = {
@@ -48,8 +49,8 @@ export function MediaEditor(props: MediaEditorProps) {
 
   const {editorState, canFinish} = contextValue;
 
-  let overlay: HTMLDivElement;
-  let focusTrap: FocusTrap;
+  let overlay!: HTMLDivElement;
+  let focusTrap: FocusTrap | undefined;
   let isClosing = false;
   let isDestroyed = false;
   const isLeaving = () => isClosing || isDestroyed;
@@ -66,7 +67,7 @@ export function MediaEditor(props: MediaEditorProps) {
   onMount(() => {
     const ownerDocument = overlay.ownerDocument;
     const previouslyFocused = ownerDocument.activeElement as HTMLElement;
-    focusTrap = createFocusTrap(overlay);
+    const trap = focusTrap = createFocusTrap(overlay);
 
     void (async() => {
       overlay.classList.add('media-editor__overlay--hidden');
@@ -79,7 +80,7 @@ export function MediaEditor(props: MediaEditorProps) {
       overlay.classList.remove('media-editor__overlay--hidden');
       overlay.removeAttribute('aria-hidden');
       const closeButton = overlay.querySelector<HTMLButtonElement>('.media-editor__topbar > button:not([disabled])');
-      focusTrap.activate(previouslyFocused, closeButton);
+      trap.activate(previouslyFocused, closeButton || undefined);
     })();
 
     const navigationItem: NavigationItem = {
@@ -92,17 +93,18 @@ export function MediaEditor(props: MediaEditorProps) {
 
     onCleanup(() => {
       isDestroyed = true;
-      focusTrap.deactivate();
+      trap.deactivate();
       cleanupOverlayCounter();
       appNavigationController.removeItem(navigationItem);
     });
   });
 
   createEffect(() => {
-    if(!editorState.imageCanvas) return;
+    const {imageCanvas} = editorState;
+    if(!imageCanvas) return;
 
-    (async() =>{
-      await props.onCanvasReady(editorState.imageCanvas);
+    (async() => {
+      await props.onCanvasReady(imageCanvas);
       editorState.isReady = true;
     })();
   });
@@ -202,11 +204,19 @@ export function openMediaEditor(props: MediaEditorProps, HotReloadGuardProvider:
   ), element);
 
   const stopTracking = trackOpenMediaEditor(() => onClose(false));
-
-  function onClose(hasGif: boolean) {
-    stopTracking();
-    props.onClose(hasGif);
+  const remove = () => {
     dispose();
     element.remove();
+  };
+  const forget = import.meta.hot && hotReopen(import.meta.hot, () => {
+    stopTracking();
+    remove();
+  }, element);
+
+  function onClose(hasGif: boolean) {
+    forget?.();
+    stopTracking();
+    props.onClose(hasGif);
+    remove();
   }
 }

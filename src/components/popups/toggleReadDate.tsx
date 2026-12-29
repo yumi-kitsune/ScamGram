@@ -70,7 +70,7 @@ export default async function showToggleReadDatePopup(peerId: PeerId, type: 'las
       lockedText: 'PremiumReadText1Locked',
       buttonText1: 'PremiumReadButton1',
       onClick: async() => {
-        await managers.appPrivacyManager.setGlobalPrivacyFlags({hide_read_marks: undefined});
+        await managers.appPrivacyManager.editGlobalPrivacySettings({pFlags: {hide_read_marks: undefined}});
         setShow(false);
         toastNew({langPackKey: 'PremiumReadSet'});
       },
@@ -89,7 +89,7 @@ export default async function showToggleReadDatePopup(peerId: PeerId, type: 'las
     onClick: () => any,
     isPremium?: boolean
   }) => {
-    let button: HTMLButtonElement;
+    let button!: HTMLButtonElement;
     return (
       <>
         <MediaHeader>

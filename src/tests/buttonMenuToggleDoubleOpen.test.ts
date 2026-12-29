@@ -1,3 +1,4 @@
+// @vitest-environment ./src/tests/domEnv.ts
 import {describe, expect, it, vi} from 'vitest';
 
 const {openBtnMenu, frames} = vi.hoisted(() => ({
@@ -71,7 +72,7 @@ describe('ButtonMenuToggle', () => {
   const openAndClose = async(button: HTMLElement) => {
     simulateClickEvent(button);
     await vi.waitFor(() => expect(frames.length).toBe(1));
-    frames.shift()();
+    frames.shift()!();
     await vi.waitFor(() => expect(openBtnMenu).toHaveBeenCalledTimes(1));
     const [[menu, onClose]] = openBtnMenu.mock.calls as [HTMLElement, () => void][];
     onClose();
@@ -110,7 +111,7 @@ describe('ButtonMenuToggle', () => {
     simulateClickEvent(button);
     await vi.waitFor(() => expect(frames.length).toBe(1));
     expect(menu.isConnected).toBe(false);
-    frames.shift()();
+    frames.shift()!();
     await vi.waitFor(() => expect(openBtnMenu).toHaveBeenCalledTimes(2));
     expect(openBtnMenu.mock.calls[1][0]).not.toBe(menu);
     (openBtnMenu.mock.calls[1][0] as HTMLElement).remove();
@@ -134,8 +135,30 @@ describe('ButtonMenuToggle', () => {
     simulateClickEvent(button);
     await vi.waitFor(() => expect(frames.length).toBe(1));
     expect(shownItem.dispose).toHaveBeenCalledTimes(1);
-    frames.shift()();
+    frames.shift()!();
     await vi.waitFor(() => expect(openBtnMenu).toHaveBeenCalledTimes(2));
     (openBtnMenu.mock.calls[1][0] as HTMLElement).remove();
+  });
+
+  it('leaves a piece kept for the next opening with nothing of the menu it was in', async() => {
+    openBtnMenu.mockClear();
+    frames.length = 0;
+    const badge = document.createElement('span');
+    const button = ButtonMenuToggle({
+      direction: 'bottom-left',
+      buttons: [{icon: 'edit', text: 'Community.Edit', onClick: () => {}}],
+      onOpen: (_, menu) => menu.append(document.createElement('div'), badge)
+    });
+    document.body.append(button);
+
+    simulateClickEvent(button);
+    await vi.waitFor(() => expect(frames.length).toBe(1));
+    frames[0]();
+    await vi.waitFor(() => expect(openBtnMenu).toHaveBeenCalledTimes(1));
+    expect(badge.parentElement).toBeTruthy();
+
+    const [[, onClose]] = openBtnMenu.mock.calls as [HTMLElement, () => void][];
+    onClose();
+    await vi.waitFor(() => expect(badge.parentElement).toBeNull());
   });
 });

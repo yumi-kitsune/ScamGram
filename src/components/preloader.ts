@@ -1,3 +1,4 @@
+import type {Middleware} from '@helpers/middleware';
 import {CancellablePromise} from '@helpers/cancellablePromise';
 import SetTransition from '@components/singleTransition';
 import {fastRaf} from '@helpers/schedulers';
@@ -8,6 +9,7 @@ import safeAssign from '@helpers/object/safeAssign';
 import PreloaderRing from '@components/preloaderRing';
 
 const TRANSITION_TIME = 200;
+const SLOW_LOAD_TIME = 500; // tdesktop's kWaitingShowDelay
 
 export default class ProgressivePreloader {
   public preloader: HTMLDivElement;
@@ -15,9 +17,11 @@ export default class ProgressivePreloader {
   public ring: PreloaderRing;
 
   private tempId = 0;
+  private slowTimeout: number | undefined;
+  private constructed = false;
   public detached = true;
 
-  public promise: CancellablePromise<any> = null;
+  public promise: CancellablePromise<any> | null = null;
 
   public isUpload = false;
   private cancelable = true;
@@ -78,7 +82,10 @@ export default class ProgressivePreloader {
   }
 
   public construct() {
-    this.construct = null;
+    if(this.constructed) {
+      return;
+    }
+    this.constructed = true;
 
     this.constructContainer();
 
@@ -127,7 +134,7 @@ export default class ProgressivePreloader {
       this.preloader.classList.add('preloader-swing');
     }
 
-    this.circle = this.preloader.firstElementChild.firstElementChild.firstElementChild as SVGCircleElement;
+    this.circle = this.preloader.firstElementChild?.firstElementChild?.firstElementChild as SVGCircleElement;
 
     if(this.cancelable) {
       attachClickEvent(this.preloader, this.onClick);
@@ -177,7 +184,7 @@ export default class ProgressivePreloader {
     const tempId = --this.tempId;
     const startTime = Date.now();
 
-    const onEnd = (err: Error) => {
+    const onEnd = (err: Error | null) => {
       promise.notify = promise.notifyAll = null;
 
       if(tempId !== this.tempId) {
@@ -208,7 +215,9 @@ export default class ProgressivePreloader {
         }
       } else {
         if(this.tryAgainOnFail) {
-          this.attach(this.preloader.parentElement);
+          if(this.preloader.parentElement) {
+            this.attach(this.preloader.parentElement);
+          }
           fastRaf(() => {
             this.setManual();
           });
@@ -217,7 +226,7 @@ export default class ProgressivePreloader {
         }
       }
 
-      this.promise = promise = null;
+      this.promise = null;
     };
 
     promise
@@ -242,7 +251,7 @@ export default class ProgressivePreloader {
       return;
     }
 
-    this.construct?.();
+    this.construct();
 
     if(this.preloader.parentElement && this.preloader.classList.contains('manual') && (!this.ring || promise)) {
       this.preloader.classList.remove('manual');
@@ -277,7 +286,31 @@ export default class ProgressivePreloader {
     }
   }
 
+  /** For what loads by itself: most of it is there sooner than a spinner is made out, which only flashed over each picture scrolled to. */
+  public attachIfSlow(elem: Element, middleware: Middleware | undefined, promise?: CancellablePromise<any>, isAskedFor?: boolean) {
+    this.cancelSlow();
+    if(isAskedFor || !this.detached) {
+      this.attach(elem, false, promise);
+      return;
+    }
+
+    const attach = () => {
+      if(!this.cancelSlow(timeout) || (middleware && !middleware())) return;
+      this.attach(elem, false, promise);
+    };
+    const timeout = this.slowTimeout = window.setTimeout(attach, SLOW_LOAD_TIME);
+    promise?.then(() => this.cancelSlow(timeout), attach);
+  }
+
+  private cancelSlow(timeout = this.slowTimeout) {
+    if(timeout === undefined || timeout !== this.slowTimeout) return false;
+    clearTimeout(timeout);
+    this.slowTimeout = undefined;
+    return true;
+  }
+
   public detach() {
+    this.cancelSlow();
     if(this.detached) {
       return;
     }

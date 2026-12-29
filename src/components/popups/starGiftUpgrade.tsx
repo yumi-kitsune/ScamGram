@@ -1,8 +1,9 @@
-import {createEffect, createMemo, createSignal, onCleanup} from 'solid-js';
+import {createEffect, createMemo, createSignal, onCleanup, Show} from 'solid-js';
+import classNames from '@helpers/string/classNames';
 import PopupElement from '@components/popups/indexTsx';
 import {MyStarGift} from '@appManagers/appGiftsManager';
 import {StarGiftAttribute} from '@layer';
-import {randomItemExcept} from '@helpers/array/randomItem';
+import {randomItem, randomItemExcept} from '@helpers/array/randomItem';
 import {i18n} from '@lib/langPack';
 import {IconTsx} from '@components/iconTsx';
 import {I18nTsx} from '@helpers/solid/i18n';
@@ -30,6 +31,7 @@ import {createCurrentTime} from '@helpers/solid/createCurrentTime';
 import {bindManagersToSession} from '@lib/accounts/bindManagersToAccount';
 import toastError from '@components/toastError';
 import {getServerTime} from '@stores/serverTime';
+import {STARS_CURRENCY} from '@appManagers/constants';
 
 export default async function createStarGiftUpgradePopup(props: {
   gift: MyStarGift,
@@ -46,22 +48,23 @@ export default async function createStarGiftUpgradePopup(props: {
 
   const [show, setShow] = createSignal(true);
   let upgradePromise: CancellablePromise<boolean> | undefined
+  let closed = false;
 
   const freeUpgrade = props.gift.isUpgradedBySender;
-  const canPrepay = props.gift.saved?.prepaid_upgrade_hash !== undefined;
+  const prepaidUpgradeHash = props.gift.saved?.prepaid_upgrade_hash;
+  const canPrepay = prepaidUpgradeHash !== undefined;
 
   const keepInfoSignal = createSignal(true);
 
-  const [model, setModel] = createSignal<StarGiftAttribute.starGiftAttributeModel>();
-  const [backdrop, setBackdrop] = createSignal<StarGiftAttribute.starGiftAttributeBackdrop>();
-  const [pattern, setPattern] = createSignal<StarGiftAttribute.starGiftAttributePattern>();
+  const [model, setModel] = createSignal<StarGiftAttribute.starGiftAttributeModel>(randomItem(preview.models));
+  const [backdrop, setBackdrop] = createSignal<StarGiftAttribute.starGiftAttributeBackdrop>(randomItem(preview.backdrops));
+  const [pattern, setPattern] = createSignal<StarGiftAttribute.starGiftAttributePattern>(randomItem(preview.patterns));
 
   const randomize = () => {
-    setModel(v => randomItemExcept(preview.models, v));
-    setBackdrop(v => randomItemExcept(preview.backdrops, v));
-    setPattern(v => randomItemExcept(preview.patterns, v));
+    setModel((v) => randomItemExcept(preview.models, v));
+    setBackdrop((v) => randomItemExcept(preview.backdrops, v));
+    setPattern((v) => randomItemExcept(preview.patterns, v));
   };
-  randomize();
 
   const onPaymentFormError = (err: ApiError) => {
     toastError(err, 'star gift upgrade form error');
@@ -70,15 +73,20 @@ export default async function createStarGiftUpgradePopup(props: {
 
   async function handleUpgrade(): Promise<boolean> {
     const managers = bindManagersToSession(rootScope.managers);
-    if(props.descriptionForPeerId && canPrepay) {
+    const checkout = {
+      noShowIfStars: true,
+      expectedPrice: {amount: currentPrice().upgrade_stars, currency: STARS_CURRENCY},
+      isCancelled: () => closed
+    };
+    if(props.descriptionForPeerId && prepaidUpgradeHash !== undefined) {
       const deferred = deferredPromise<boolean>();
       createPaymentPopup({
         inputInvoice: {
           _: 'inputInvoiceStarGiftPrepaidUpgrade',
-          hash: props.gift.saved?.prepaid_upgrade_hash,
+          hash: prepaidUpgradeHash,
           peer: await managers.appPeersManager.getInputPeerById(props.descriptionForPeerId)
         },
-        noShowIfStars: true
+        ...checkout
       }).then((popup) => {
         popup.addEventListener('finish', (result) => {
           deferred.resolve(result === 'paid');
@@ -87,34 +95,42 @@ export default async function createStarGiftUpgradePopup(props: {
       return deferred;
     }
 
-    upgradePromise = deferredPromise<boolean>();
+    const input = props.gift.input;
+    if(!input) {
+      return false;
+    }
+
+    const promise = upgradePromise = deferredPromise<boolean>();
 
     if(freeUpgrade) {
-      await managers.appGiftsManager.upgradeStarGift(
-        props.gift.input,
+      managers.appGiftsManager.upgradeStarGift(
+        input,
         keepInfoSignal[0]()
-      );
-      return upgradePromise
+      ).catch((err) => {
+        toastError(err, 'star gift upgrade error', managers);
+        promise.resolve(false);
+      });
+      return promise;
     }
 
     createPaymentPopup({
       inputInvoice: {
         _: 'inputInvoiceStarGiftUpgrade',
-        stargift: props.gift.input,
+        stargift: input,
         pFlags: {
           keep_original_details: keepInfoSignal[0]() ? true : undefined
         }
       },
-      noShowIfStars: true
+      ...checkout
     }).then((popup) => {
       popup.addEventListener('finish', (result) => {
         if(result !== 'paid') {
-          upgradePromise.resolve(false);
+          promise.resolve(false);
         }
       });
-    }, (err) => upgradePromise.resolve(onPaymentFormError(err)));
+    }, (err) => promise.resolve(onPaymentFormError(err)));
 
-    return upgradePromise;
+    return promise;
   }
 
   const now = createCurrentTime({
@@ -136,6 +152,7 @@ export default async function createStarGiftUpgradePopup(props: {
   })
 
   const hasFuturePrices = () => currentPriceIdx() < nextPrices().length - 1
+  const isTwoLine = () => !freeUpgrade && hasFuturePrices()
 
   const currentPrice = () => nextPrices()[currentPriceIdx()]
   const currentPriceRemains = () => {
@@ -189,7 +206,7 @@ export default async function createStarGiftUpgradePopup(props: {
     let stickerContainer!: HTMLDivElement;
 
     return (
-      <PopupElement managers={managers} class="popup-star-gift-upgrade" show={show()} old>
+      <PopupElement managers={managers} class="popup-star-gift-upgrade" show={show()} onClose={() => closed = true} old>
         <PopupElement.Header floating>
           <PopupElement.CloseButton class="popup-star-gift-upgrade-close" />
         </PopupElement.Header>
@@ -207,7 +224,7 @@ export default async function createStarGiftUpgradePopup(props: {
                 {i18n(props.descriptionForPeerId ? 'StarGiftUpgradeTitleFor' : 'StarGiftUpgradeTitle')}
               </MediaHeader.Title>
               <MediaHeader.Subtitle>
-                {i18n(props.descriptionForPeerId ? 'StarGiftUpgradeSubtitleFor' : 'StarGiftUpgradeSubtitle', [peerTitle])}
+                {peerTitle ? i18n('StarGiftUpgradeSubtitleFor', [peerTitle]) : i18n('StarGiftUpgradeSubtitle')}
               </MediaHeader.Subtitle>
             </MediaHeader>
             <div class="popup-star-gift-upgrade-body">
@@ -216,24 +233,24 @@ export default async function createStarGiftUpgradePopup(props: {
                   icon: 'gem',
                   title: <I18nTsx key="StarGiftUpgradeUniqueTitle" />,
                   subtitle: <I18nTsx
-                    key={props.descriptionForPeerId ? 'StarGiftUpgradeUniqueTextPrepaid' : 'StarGiftUpgradeUniqueText'}
-                    args={props.descriptionForPeerId ? [peerTitle.cloneNode(true)] : []}
+                    key={peerTitle ? 'StarGiftUpgradeUniqueTextPrepaid' : 'StarGiftUpgradeUniqueText'}
+                    args={peerTitle ? [peerTitle.cloneNode(true)] : []}
                   />
                 },
                 {
                   icon: 'gem_exchange',
                   title: <I18nTsx key="StarGiftUpgradeTransferableTitle" />,
                   subtitle: <I18nTsx
-                    key={props.descriptionForPeerId ? 'StarGiftUpgradeTransferableTextPrepaid' : 'StarGiftUpgradeTransferableText'}
-                    args={props.descriptionForPeerId ? [peerTitle.cloneNode(true)] : []}
+                    key={peerTitle ? 'StarGiftUpgradeTransferableTextPrepaid' : 'StarGiftUpgradeTransferableText'}
+                    args={peerTitle ? [peerTitle.cloneNode(true)] : []}
                   />
                 },
                 {
                   icon: 'trade',
                   title: <I18nTsx key="StarGiftUpgradeTradableTitle" />,
                   subtitle: <I18nTsx
-                    key={props.descriptionForPeerId ? 'StarGiftUpgradeTradableTextPrepaid' : 'StarGiftUpgradeTradableText'}
-                    args={props.descriptionForPeerId ? [peerTitle.cloneNode(true)] : []}
+                    key={peerTitle ? 'StarGiftUpgradeTradableTextPrepaid' : 'StarGiftUpgradeTradableText'}
+                    args={peerTitle ? [peerTitle.cloneNode(true)] : []}
                   />
                 }
               ]} />
@@ -257,23 +274,26 @@ export default async function createStarGiftUpgradePopup(props: {
               callback={() => setShow(false)}
             />
           ) : (
-            <PopupElement.FooterButton callback={handleUpgrade}>
+            <PopupElement.FooterButton
+              class={classNames(isTwoLine() && 'popup-footer-button-twoline popup-star-gift-upgrade-button-twoline')}
+              callback={handleUpgrade}
+            >
               <I18nTsx
                 key={freeUpgrade ? 'StarGiftUpgradeFree' : props.descriptionForPeerId ? 'StarGiftUpgradePrepaid' : 'StarGiftUpgrade'}
                 args={freeUpgrade ? [] : [
-                  <span class="popup-star-gift-upgrade-price-wrap">
+                  <span class="popup-star-gift-upgrade-price-wrap" dir="ltr">
                     <IconTsx icon="star" class="currency-star-icon" />
                     {priceCounter.container}
                   </span>
                 ]}
               />
-              {!freeUpgrade && hasFuturePrices() && (
+              <Show when={isTwoLine()}>
                 <I18nTsx
                   class="popup-star-gift-upgrade-price-decrease"
                   key="StarGiftPriceDecrease"
                   args={[wrapLeftDuration(currentPriceRemains())]}
                 />
-              )}
+              </Show>
             </PopupElement.FooterButton>
           )}
           {hasFuturePrices() && !canPrepay && (

@@ -1,13 +1,14 @@
 import type ListenerSetter from '@helpers/listenerSetter';
 import IS_TOUCH_SUPPORTED from '@environment/touchSupport';
 import simulateEvent from '@helpers/dom/dispatchEvent';
-import {getAppWindow, onAppWindowChange} from '@helpers/appWindow';
+import {bindActiveWindowListener, getAppWindow, onAppWindowChange} from '@helpers/appWindow';
 import buttonKeyDown from '@helpers/solid/buttonKeyDown';
+import {hotEffect} from '@helpers/hotModule';
 import Modes from '@config/modes';
 
 // * weakly: a strong reference kept the last pressed element - and the whole detached tree it was
 // * removed with, a closed chat's bubbles - alive until the next press anywhere
-let lastMouseDownElement: WeakRef<HTMLElement>;
+let lastMouseDownElement: WeakRef<HTMLElement> | undefined;
 const onGlobalMouseDown = (e: MouseEvent) => {
   const target = e.target as HTMLElement;
   lastMouseDownElement = target ? new WeakRef(target) : undefined;
@@ -23,8 +24,26 @@ const bindMouseDownTracker = (win: Window) => {
   mouseDownDocument = win.document;
   mouseDownDocument.addEventListener('mousedown', onGlobalMouseDown);
 };
-bindMouseDownTracker(getAppWindow());
-onAppWindowChange((win) => bindMouseDownTracker(win));
+hotEffect(import.meta.hot, () => {
+  bindMouseDownTracker(getAppWindow());
+  const stop = onAppWindowChange((win) => bindMouseDownTracker(win));
+  return () => {
+    stop();
+    mouseDownDocument.removeEventListener('mousedown', onGlobalMouseDown);
+  };
+});
+
+// * told by the press, not by the device: a laptop with a touch screen has a mouse too, and a finger's tap makes mouse
+// * events of its own after the touch ones
+let isPressedByMouse = false;
+hotEffect(import.meta.hot, () => bindActiveWindowListener((win) => win.document, 'pointerdown', (e) => {
+  isPressedByMouse = e.pointerType === 'mouse';
+}, {capture: true, passive: true}));
+
+/** The last press was made with a finger, not with a mouse (a trackpad is one) */
+export function isTouchPress() {
+  return IS_TOUCH_SUPPORTED && !isPressedByMouse;
+}
 
 // Keyboard and assistive-technology activation fire a trusted click with detail 0 and no preceding mousedown.
 export function isKeyboardClick(e: Event) {
@@ -43,13 +62,28 @@ export function hasMouseMovedSinceDown(e: Event) {
 }
 
 export const CLICK_EVENT_NAME: 'mousedown' | 'click' = (IS_TOUCH_SUPPORTED ? 'mousedown' : 'click') as any;
-export type AttachClickOptions = AddEventListenerOptions & Partial<{listenerSetter: ListenerSetter, cancelMouseDown?: boolean, touchMouseDown: boolean, ignoreMove: boolean}>;
+
+/** A mouse's press on a touch device, taken for a click by `attachClickEvent`: what it is on is acted upon before any drag */
+export function isMousePressTakenAsClick(e: {type?: string}) {
+  return IS_TOUCH_SUPPORTED && e.type === 'mousedown';
+}
+
+export type AttachClickOptions = AddEventListenerOptions & Partial<{
+  listenerSetter: ListenerSetter,
+  cancelMouseDown?: boolean,
+  touchMouseDown: boolean,
+  ignoreMove: boolean,
+  // * pressed on its click on a touch device too: text that can be selected or a row that can be dragged, which a press
+  // * on mousedown would take as a selection or a drag by mouse starts on it
+  pressOnClick: boolean
+}>;
 export function attachClickEvent(elem: HTMLElement | Window, callback: (e: MouseEvent) => void, options: AttachClickOptions = {}) {
   const add = options.listenerSetter ? options.listenerSetter.add(elem) : elem.addEventListener.bind(elem);
   const remove = options.listenerSetter ? options.listenerSetter.removeManual.bind(options.listenerSetter, elem) : elem.removeEventListener.bind(elem);
   const listenerOptions = options.once ? {...options, once: false} : options;
 
   options.touchMouseDown = true;
+  const eventName = options.pressOnClick ? 'click' : CLICK_EVENT_NAME;
 
   if(options.cancelMouseDown) {
     (elem as HTMLElement).setAttribute('cancel-mouse-down', '');
@@ -64,7 +98,7 @@ export function attachClickEvent(elem: HTMLElement | Window, callback: (e: Mouse
   const detach = () => {
     if(detached) return;
     detached = true;
-    remove(CLICK_EVENT_NAME, onPrimaryActivate, listenerOptions);
+    remove(eventName, onPrimaryActivate, listenerOptions);
     if(onKeyboardClick) remove('click', onKeyboardClick, listenerOptions);
     if(onKeyDown) remove('keydown', onKeyDown, listenerOptions);
   };
@@ -84,7 +118,7 @@ export function attachClickEvent(elem: HTMLElement | Window, callback: (e: Mouse
       return;
     }
 
-    if(CLICK_EVENT_NAME === 'click' && !options.ignoreMove && hasMouseMovedSinceDown(e)) {
+    if(eventName === 'click' && !options.ignoreMove && hasMouseMovedSinceDown(e)) {
       if(options.once) detach();
       return;
     }
@@ -96,7 +130,7 @@ export function attachClickEvent(elem: HTMLElement | Window, callback: (e: Mouse
   // hardware keyboard and assistive technologies activate native controls with
   // a synthetic click (detail === 0). Handle that click without duplicating the
   // pointer click that follows an already-handled mousedown.
-  const onKeyboardClick = Modes.a11y && CLICK_EVENT_NAME !== 'click' && isHtmlElement ? (e: MouseEvent) => {
+  const onKeyboardClick = Modes.a11y && eventName !== 'click' && isHtmlElement ? (e: MouseEvent) => {
     if(e.detail === 0) invokeCallback(e);
   } : undefined;
 
@@ -107,7 +141,7 @@ export function attachClickEvent(elem: HTMLElement | Window, callback: (e: Mouse
     if(element.getAttribute('role') === 'button') buttonKeyDown(e);
   } : undefined;
 
-  add(CLICK_EVENT_NAME, onPrimaryActivate, listenerOptions);
+  add(eventName, onPrimaryActivate, listenerOptions);
   if(onKeyboardClick) add('click', onKeyboardClick, listenerOptions);
   if(onKeyDown) add('keydown', onKeyDown, listenerOptions);
 
